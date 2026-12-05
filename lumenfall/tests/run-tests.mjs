@@ -507,6 +507,14 @@ for (let idx = 0; idx < LEVELS.length; idx++) {
   const g = makeGame(saveA);
   const p = new PlayScene(g);
   noThrow(() => { p.enter({ index: idx, checkpoint: -1 }); }, `stage ${idx} enters`);
+  if (p.player && p.cam) {
+    const spawnView = p.cam.worldToScreen(p.player.x, p.player.y);
+    ok(
+      spawnView.x - p.player.w / 2 >= -1 && spawnView.x + p.player.w / 2 <= 641 &&
+      spawnView.y - p.player.h / 2 >= -1 && spawnView.y + p.player.h / 2 <= 361,
+      `${def.id} player spawn is fully visible in the viewport`,
+    );
+  }
   let threw = null;
   for (let i = 0; i < 240; i++) {
     try { g.input.beginFrame(); p.update(1 / 60); if (i % 5 === 0) p.draw(g.ctx); }
