@@ -153,12 +153,13 @@ export class Camera {
 
   /** Apply the camera transform; caller must ctx.save()/restore(). */
   apply(ctx) {
-    const cx = this.renderX + this.viewW / 2;
-    const cy = this.renderY + this.viewH / 2;
-    ctx.translate(cx, cy);
+    // Keep the viewport centre fixed, then move world space by the negative
+    // camera offset. Adding renderX/renderY here shifts the world away from
+    // the camera and can push a correctly-spawned player below the viewport.
+    ctx.translate(this.viewW / 2, this.viewH / 2);
     if (this.rot) ctx.rotate(this.rot);
     ctx.scale(this.zoom, this.zoom);
-    ctx.translate(-this.viewW / 2, -this.viewH / 2);
+    ctx.translate(-this.viewW / 2 - this.renderX, -this.viewH / 2 - this.renderY);
   }
 
   worldToScreen(wx, wy) {
