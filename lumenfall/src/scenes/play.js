@@ -405,6 +405,16 @@ export class PlayScene {
     // ---- player
     this._resolvePlatforms();
     this.player.update(dt, this);
+    // A missed jump or a broken bridge must never leave the player stranded
+    // below the camera/world. Route a fall out of the level through the normal
+    // death + checkpoint respawn flow instead of allowing an endless fall.
+    if (!this.player.dead && this.player.y > this.map.pxH + this.player.h * 2) {
+      this.player.dead = true;
+      this.player.deadTime = 0;
+      this.player.setState('dead');
+      this.onPlayerDeath();
+      return;
+    }
     this._consumeAttack();
 
     // ---- enemies

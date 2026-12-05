@@ -108,6 +108,7 @@ export class Player {
     this.invuln = false;
     this.dead = false;
     this.deadTime = 0;
+    this.deathReported = false;
 
     this.abilities = new Set(opts.abilities || ['bolt']);
     this.env = { submerged: 0, inDark: false, lit: false, wind: 0, updraft: 0 };
@@ -140,6 +141,7 @@ export class Player {
     this.hp = this.maxHp;
     this.dead = false;
     this.deadTime = 0;
+    this.deathReported = false;
     this.iframes = PLAYER.IFRAME;
     this.ember01 = Math.max(this.ember01, 0.6);
     this.state = 'idle';
@@ -197,7 +199,10 @@ export class Player {
       this.vy *= 0.94;
       this.y += this.vy * dt;
       this.invuln = true;
-      if (this.deadTime >= PLAYER.DEATH_TIME) world.onPlayerDeath && world.onPlayerDeath();
+      if (this.deadTime >= PLAYER.DEATH_TIME && !this.deathReported) {
+        this.deathReported = true;
+        world.onPlayerDeath && world.onPlayerDeath();
+      }
       return;
     }
 
