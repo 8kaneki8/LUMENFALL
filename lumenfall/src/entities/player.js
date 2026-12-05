@@ -314,7 +314,7 @@ export class Player {
       }
 
       // --- ember bolt
-      const attackPressed = input.consume('ATTACK', 150);
+      const attackPressed = input.justPressed('ATTACK') || input.consume('ATTACK', 150);
       if (attackPressed && this.boltCd <= 0 && this.has('bolt') && this.ember01 >= PLAYER.BOLT_EMBER) {
         this.boltCd = PLAYER.BOLT_CD;
         this.addEmber(-PLAYER.BOLT_EMBER);
