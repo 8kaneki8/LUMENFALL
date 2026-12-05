@@ -141,6 +141,44 @@ let fpsAccum = 0;
 let fpsFrames = 0;
 let fpsValue = 0;
 
+const runtimeErrors = new Map();
+let runtimeErrorPanel = null;
+
+function reportRuntimeError(error, phase) {
+  const err = error instanceof Error ? error : new Error(String(error));
+  const key = `${phase}:${err.message}`;
+  const entry = runtimeErrors.get(key) || { count: 0, first: Date.now(), stack: err.stack || String(err) };
+  entry.count++;
+  runtimeErrors.set(key, entry);
+  // Log only the first occurrence and sparse repeats; never flood the console.
+  if (entry.count === 1 || entry.count === 10 || entry.count === 50) {
+    console.error(`[lumenfall] ${phase} failed (occurrence ${entry.count})`, err);
+  }
+  if (!runtimeErrorPanel) {
+    runtimeErrorPanel = document.createElement('pre');
+    runtimeErrorPanel.setAttribute('role', 'alert');
+    runtimeErrorPanel.style.cssText = 'position:fixed;z-index:100;left:12px;right:12px;bottom:12px;max-height:38vh;overflow:auto;margin:0;padding:12px 14px;border:1px solid #8a4650;border-radius:8px;background:rgba(24,8,16,.94);color:#ffd7dc;font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;pointer-events:auto';
+    document.body.appendChild(runtimeErrorPanel);
+  }
+  runtimeErrorPanel.textContent = `LUMENFALL runtime warning · ${phase}\n${err.message}\nOccurrences: ${entry.count}\n\n${entry.stack}`;
+}
+
+function drawRuntimeFallback() {
+  try {
+    ctx.setTransform(view.k, 0, 0, view.k, 0, 0);
+    ctx.fillStyle = '#090812';
+    ctx.fillRect(0, 0, VW, VH);
+    ctx.fillStyle = '#ffb3b3';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('A runtime error occurred', VW / 2, VH / 2 - 8);
+    ctx.font = '11px monospace';
+    ctx.fillText('See the diagnostic panel for details', VW / 2, VH / 2 + 16);
+  } catch (fallbackError) {
+    console.error('[lumenfall] fallback renderer failed', fallbackError);
+  }
+}
+
 function frame(now) {
   if (!running) return;
   let dt = (now - last) / 1000;
@@ -148,17 +186,26 @@ function frame(now) {
   if (!(dt > 0)) dt = 0;
   if (dt > MAX_DT) dt = MAX_DT;
 
-  // One input snapshot per frame: edge queries stay valid for this whole tick.
-  input.beginFrame();
+  try {
+    // One input snapshot per frame: edge queries stay valid for this whole tick.
+    input.beginFrame();
+    if (current && typeof current.update === 'function') current.update(dt);
+    wipe.update(dt);
+    save.update(dt);
+    tickFps(dt);
+  } catch (error) {
+    reportRuntimeError(error, 'update');
+  }
 
-  if (current && typeof current.update === 'function') current.update(dt);
-  wipe.update(dt);
-  save.update(dt);
-
-  render();
-  tickFps(dt);
-
-  requestAnimationFrame(frame);
+  try {
+    render();
+  } catch (error) {
+    reportRuntimeError(error, 'render');
+    drawRuntimeFallback();
+  } finally {
+    // A recoverable frame error must never silently kill the animation loop.
+    if (running) requestAnimationFrame(frame);
+  }
 }
 
 function render() {
