@@ -425,7 +425,26 @@ saveA.load();
 const gameA = makeGame(saveA);
 const play = new PlayScene(gameA);
 noThrow(() => play.enter({ index: 0, checkpoint: -1 }), 'PlayScene.enter');
+
 eq(play.state, 'intro', 'begins in the intro state');
+
+// Ability rewards are real, persistent chests: collect, animate, then remain
+// collected when the same stage is rebuilt from the saved profile.
+const chestSave = new SaveManager({ storage: 'memory' });
+chestSave.load();
+const chestGame = makeGame(chestSave);
+const chestPlay = new PlayScene(chestGame);
+chestPlay.enter({ index: 0, checkpoint: -1 });
+chestPlay.orb.x = chestPlay.player.x;
+chestPlay.orb.y = chestPlay.player.y;
+chestPlay._updateProps(1 / 60);
+ok(chestPlay.orb.opened && chestSave.hasAbility('dash'), 'approaching the Dash chest unlocks the ability and starts its opening');
+chestPlay._updateProps(0.8);
+ok(chestPlay.orb.taken, 'ability chest completes its opening animation');
+const chestReload = new PlayScene(makeGame(chestSave));
+chestReload.enter({ index: 0, checkpoint: -1 });
+ok(chestReload.orb.taken, 'collected ability chest stays collected after rebuilding the stage');
+
 const playerScreen = play.cam.worldToScreen(play.player.x, play.player.y);
 ok(playerScreen.y - play.player.h / 2 >= 0 && playerScreen.y + play.player.h / 2 <= 360,
   'player body is fully visible inside the viewport at stage start');
