@@ -232,7 +232,7 @@ export class MenuScene {
 
   _controlsRows() {
     const rows = ACTIONS.map((a) => ({
-      label: a,
+      label: a === 'DASH' ? 'DASH (unlock in later stages)' : a === 'ATTACK' ? 'ATTACK (mouse / keyboard)' : a,
       value: HUMAN_KEY(this.input.bindings[a][0]),
       hint: this.input.bindings[a].map(HUMAN_KEY).join('  /  '),
       onConfirm: () => this._beginCapture(a),
