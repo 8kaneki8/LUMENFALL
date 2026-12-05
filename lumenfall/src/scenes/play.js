@@ -1043,6 +1043,18 @@ export class PlayScene {
     }
     const px = ox + (this.player.x / (this.map.w * TILE)) * mapW;
     const py = oy + (this.player.y / (this.map.h * TILE)) * mapH;
+    const mark = (wx, wy, color, radius = 1.7) => {
+      const mx = ox + (wx / (this.map.w * TILE)) * mapW;
+      const my = oy + (wy / (this.map.h * TILE)) * mapH;
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.arc(mx, my, radius, 0, TAU); ctx.fill();
+    };
+    for (const cp of this.checkpoints || []) mark(cp.x, cp.y, cp.lit ? '#8ff0c8' : '#e7d18c', expanded ? 3 : 1.5);
+    for (const cache of this.caches || []) if (!cache.opened) mark(cache.x, cache.y, '#c39cff', expanded ? 2.8 : 1.3);
+    for (const enemy of this.enemies || []) if (!enemy.dead) mark(enemy.x, enemy.y, '#ff7185', expanded ? 2.6 : 1.2);
+    if (this.orb && !this.orb.taken) mark(this.orb.x, this.orb.y, '#9ff3ff', expanded ? 3.2 : 1.6);
+    if (this.portal) mark(this.portal.x, this.portal.y, '#ffd17d', expanded ? 3 : 1.5);
+    if (this.boss && !this.boss.dead) mark(this.boss.x, this.boss.y, '#ff4e75', expanded ? 4 : 2);
     ctx.fillStyle = '#fff4c8';
     ctx.shadowColor = UI.ember;
     ctx.shadowBlur = 8;
