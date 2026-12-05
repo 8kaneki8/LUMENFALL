@@ -71,14 +71,23 @@ achievementInfo(id) · go(scene, params)`.
 ```
 frame(now):
   dt = min((now - last)/1000, MAX_DT)
-  input.beginFrame()          // one snapshot per frame
-  current.update(dt)
-  wipe.update(dt); save.update(dt)   // transition + coalesced autosave
-  render(); requestAnimationFrame(frame)
+  try:
+    input.beginFrame()        // one snapshot per frame
+    current.update(dt)
+    wipe.update(dt); save.update(dt) // transition + coalesced autosave
+  catch: report a deduplicated runtime diagnostic
+  try: render()
+  catch: show a safe fallback frame + diagnostic
+  finally: requestAnimationFrame(frame) while running
 ```
 
 `render()` sets a single uniform transform (`setTransform(view.k, …)`) so all drawing
 happens in the 640×360 virtual space.
+
+**Runtime recovery:** update and render failures are isolated so a recoverable exception
+does not silently stop the animation loop. Repeated identical failures are rate-limited
+in the console and surfaced in an on-screen diagnostic panel with a stack trace. A
+fallback frame is drawn if the scene renderer fails.
 
 **Scenes** implement `enter(params)`, `update(dt)`, `draw(ctx)` and optionally `exit()`
 and `prewarm()`. Scene changes go through `go(name, params)`, which plays a full-screen
