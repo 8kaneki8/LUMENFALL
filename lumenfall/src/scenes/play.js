@@ -701,7 +701,7 @@ export class PlayScene {
     if (nav.x && row && row.kind === 'setting') row.adjust(nav.x);
     if (this.input.justPressed('PAUSE') || this.input.justPressed('CANCEL')) {
       this.audio.playSfx('ui_back', { vol: 0.5 });
-      if (this.pauseMode === 'audio') { this.pauseMode = 'root'; this.pauseIndex = 0; return; }
+      if (this.pauseMode === 'audio' || this.pauseMode === 'settings') { this.pauseMode = 'root'; this.pauseIndex = 0; return; }
       this.state = 'play';
       return;
     }
