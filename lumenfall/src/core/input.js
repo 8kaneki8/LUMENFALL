@@ -112,19 +112,24 @@ export class Input {
     this._onKeyUp = (e) => this._keyUp(e);
     this._onBlur = () => this.releaseAll();
     this._onPointerDown = (e) => {
+      const code = `Mouse${e.button}`;
       if (this.captureAction) {
-        if (e.button === 0) { e.preventDefault(); this._endCapture('Mouse0'); }
+        e.preventDefault();
+        this._endCapture(code);
         return;
       }
-      if (e.button !== 0) return;
+      if (!(this.bindings.ATTACK || []).includes(code)) return;
+      e.preventDefault();
       this.lastDevice = 'mouse';
       this.mouseButtons.add(e.button);
       this._press('ATTACK');
     };
     this._onPointerUp = (e) => {
-      if (e.button !== 0) return;
       this.mouseButtons.delete(e.button);
-      if (!this.mouseButtons.size && !(this.bindings.ATTACK || []).some((code) => this.keysDown.has(code))) this._release('ATTACK');
+      const mouseAttackHeld = (this.bindings.ATTACK || []).some((code) =>
+        code.startsWith('Mouse') && this.mouseButtons.has(Number(code.slice(5))));
+      const keyAttackHeld = (this.bindings.ATTACK || []).some((code) => this.keysDown.has(code));
+      if (!mouseAttackHeld && !keyAttackHeld) this._release('ATTACK');
     };
     this._onPad = () => this._scanPads();
     target.addEventListener('keydown', this._onKeyDown, { passive: false });
