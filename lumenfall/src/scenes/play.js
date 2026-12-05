@@ -110,7 +110,7 @@ export class PlayScene {
     this.cam.zoom = 1;
     this.cam.targetZoom = 1;
     this.cam.shakeMax = 14 * (this.settings.shake ?? 0.8);
-    if (this.settings.flashes === false) this.cam.flashScreen = () => {};
+    if (this.settings.flashes === false || this.settings.reducedFlashes) this.cam.flashScreen = () => {};
 
     this.audio.playTheme(this.biome.music, { fade: 0.6 });
     this.audio.playAmbience(this.biome.ambient);
@@ -698,6 +698,7 @@ export class PlayScene {
     }
     const row = rows[this.pauseIndex];
     if (nav.x && row && row.kind === 'slider') this._adjustVolume(row.key, nav.x * 0.05);
+    if (nav.x && row && row.kind === 'setting') row.adjust(nav.x);
     if (this.input.justPressed('PAUSE') || this.input.justPressed('CANCEL')) {
       this.audio.playSfx('ui_back', { vol: 0.5 });
       if (this.pauseMode === 'audio') { this.pauseMode = 'root'; this.pauseIndex = 0; return; }
@@ -722,6 +723,7 @@ export class PlayScene {
 
   _pauseRows() {
     if (this.pauseMode === 'audio') return this._pauseAudioRows();
+    if (this.pauseMode === 'settings') return this._pauseSettingsRows();
     return [
       { label: 'Resume', action: () => { this.state = 'play'; } },
       { label: 'Restart from Checkpoint', action: () => { this._respawn(); } },
@@ -734,9 +736,15 @@ export class PlayScene {
           this.audio.playTheme(this.biome.music, { fade: 0.3 });
         },
       },
-      { label: 'Settings', action: () => { this.pauseMode = 'audio'; this.pauseIndex = 0; } },
+      { label: 'Settings', action: () => { this.pauseMode = 'settings'; this.pauseIndex = 0; } },
       { label: 'Return to Map', action: () => { this.game.go('menu', { screen: 'map' }); } },
     ];
+  }
+
+  _pauseSettingsRows() {
+    const toggle = (label, key) => ({ label, kind: 'setting', value: this.settings[key] ? 'On' : 'Off', adjust: () => this.save.setSetting(key, !this.settings[key]), action: () => this.save.setSetting(key, !this.settings[key]) });
+    const difficulty = { label: 'Difficulty', kind: 'setting', value: ['Story', 'Normal', 'Hard'][clamp(this.settings.difficulty ?? 1, 0, 2)], adjust: (d) => this.save.setSetting('difficulty', clamp((this.settings.difficulty ?? 1) + d, 0, 2)), action: () => this.save.setSetting('difficulty', ((this.settings.difficulty ?? 1) + 1) % 3) };
+    return [difficulty, toggle('Assist Mode', 'assistMode'), toggle('Reduced Flashes', 'reducedFlashes'), { label: 'Back', action: () => { this.pauseMode = 'root'; this.pauseIndex = 0; } }];
   }
 
   _pauseAudioRows() {
@@ -744,6 +752,7 @@ export class PlayScene {
     return [
       slider('Master Volume', 'master'),
       slider('Sound Effects', 'sfx'),
+      slider('Music', 'music'),
       slider('Ambience', 'ambient'),
       { label: 'Back', action: () => { this.pauseMode = 'root'; this.pauseIndex = 0; } },
     ];
