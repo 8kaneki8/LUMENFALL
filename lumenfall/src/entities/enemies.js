@@ -37,7 +37,7 @@ export const ENEMY_KINDS = {
   },
   hound: {
     w: 32, h: 22, hp: 3, dmg: 1,
-    patrolSpeed: 54, chaseSpeed: 138, detect: 178, deAggro: 268,
+    patrolSpeed: 48, chaseSpeed: 116, detect: 160, deAggro: 232,
     accel: 1500, touchInterval: 0.7, restState: 'patrol', hop: true,
     deathColor: '#ff7a4a', alertSound: 'ui_move',
   },
