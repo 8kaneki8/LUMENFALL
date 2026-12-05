@@ -758,6 +758,7 @@ export class Audio {
       dlfo.start(now);
       drone.connect(droneGain);
       droneGain.connect(this.buses.ambient);
+      drone.start(now);
     }
 
     src.connect(filt); filt.connect(g); g.connect(this.buses.ambient);
