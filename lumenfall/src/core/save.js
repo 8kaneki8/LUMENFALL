@@ -11,10 +11,10 @@ export const SAVE_VERSION = 3;
 /** Ability ids are used by the player controller and by level gating. */
 export const ABILITIES = [
   { id: 'bolt',  name: 'Ember Bolt',  desc: 'Cast a mote of living fire.',        icon: 'bolt',  stage: 0 },
-  { id: 'dash',  name: 'Void Dash',   desc: 'Phase through danger. Pierces armour.', icon: 'dash', stage: 1 },
-  { id: 'wings', name: 'Double Jump', desc: 'Jump once more while airborne.', icon: 'wings', stage: 2 },
-  { id: 'nova',  name: 'Lumen Nova',  desc: 'Release the Ember in a shockwave.',  icon: 'nova',  stage: 3 },
-  { id: 'glide', name: 'Ember Glide', desc: 'Ride the thermals downward.',        icon: 'glide', stage: 4 },
+  { id: 'dash',  name: 'Void Dash',   desc: 'Phase through danger. Pierces armour.', icon: 'dash', stage: 3 },
+  { id: 'wings', name: 'Double Jump', desc: 'Jump once more while airborne.', icon: 'wings', stage: 4 },
+  { id: 'nova',  name: 'Lumen Nova',  desc: 'Release the Ember in a shockwave.',  icon: 'nova',  stage: 2 },
+  { id: 'glide', name: 'Ember Glide', desc: 'Ride the thermals downward.',        icon: 'glide', stage: 5 },
 ];
 export const ABILITY_BY_ID = Object.fromEntries(ABILITIES.map((a) => [a.id, a]));
 
