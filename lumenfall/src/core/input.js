@@ -28,7 +28,7 @@ export const DEFAULT_BINDINGS = {
   UP: ['ArrowUp', 'KeyW'],
   DOWN: ['ArrowDown', 'KeyS'],
   JUMP: ['Space', 'KeyZ'],
-  ATTACK: ['KeyJ', 'KeyX'],
+  ATTACK: ['Mouse0', 'KeyJ', 'KeyX'],
   DASH: ['KeyK', 'KeyC', 'ShiftLeft'],
   SPECIAL: ['KeyL', 'KeyV'],
   INTERACT: ['KeyE', 'KeyF'],
@@ -109,7 +109,11 @@ export class Input {
     this._onKeyUp = (e) => this._keyUp(e);
     this._onBlur = () => this.releaseAll();
     this._onPointerDown = (e) => {
-      if (e.button !== 0 || this.captureAction) return;
+      if (this.captureAction) {
+        if (e.button === 0) { e.preventDefault(); this._endCapture('Mouse0'); }
+        return;
+      }
+      if (e.button !== 0) return;
       this.lastDevice = 'mouse';
       this.mouseButtons.add(e.button);
       this._press('ATTACK');
@@ -117,7 +121,7 @@ export class Input {
     this._onPointerUp = (e) => {
       if (e.button !== 0) return;
       this.mouseButtons.delete(e.button);
-      if (!this.mouseButtons.size) this._release('ATTACK');
+      if (!this.mouseButtons.size && !(this.bindings.ATTACK || []).some((code) => this.keysDown.has(code))) this._release('ATTACK');
     };
     this._onPad = () => this._scanPads();
     target.addEventListener('keydown', this._onKeyDown, { passive: false });
@@ -256,7 +260,10 @@ export class Input {
   _rawDown(action) {
     if (this.actions.get(action)) return true;
     const b = this.bindings[action];
-    if (b) for (const c of b) if (this.keysDown.has(c)) return true;
+    if (b) for (const c of b) {
+      if (c.startsWith('Mouse') && this.mouseButtons.has(Number(c.slice(5)))) return true;
+      if (this.keysDown.has(c)) return true;
+    }
     return false;
   }
 
