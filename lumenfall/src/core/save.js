@@ -45,6 +45,11 @@ export const DEFAULT_SETTINGS = {
   bloomQuality: 2,      // 0 off · 1 low · 2 full
   showFps: false,
   assistMode: false,    // extra i-frames + slower ember drain
+  difficulty: 1,        // 0 story · 1 normal · 2 hard
+  aimAssist: false,
+  dodgeWindow: 1,       // 0.5..1.5 multiplier
+  reducedFlashes: false,
+  particleQuality: 2,   // 0 off · 1 low · 2 full
   bindings: null,       // BaseInput bindings snapshot, null = defaults
 };
 
