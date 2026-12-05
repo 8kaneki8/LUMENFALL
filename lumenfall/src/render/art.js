@@ -1515,12 +1515,17 @@ export function drawAbilityChest(ctx, orb, t) {
   ctx.lineWidth = 1.2;
   ctx.stroke();
 
-  // Hinged lid and bright rim.
+  // Hinged lid swings open after the ability is claimed.
+  const open01 = clamp((orb.openT || 0) / 0.58, 0, 1) * (orb.opened ? 1 : 0);
+  ctx.save();
+  ctx.translate(0, -2);
+  ctx.rotate(-open01 * 0.92);
   ctx.fillStyle = '#9a7954';
-  rrPath(ctx, -13, -9, 26, 9, 3); ctx.fill();
+  rrPath(ctx, -13, -7, 26, 8, 3); ctx.fill();
   ctx.strokeStyle = withAlpha('#fff0c4', 0.75);
   ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(-10, -7); ctx.lineTo(10, -7); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-10, -5); ctx.lineTo(10, -5); ctx.stroke();
+  ctx.restore();
 
   // Central lock and ability rune.
   ctx.fillStyle = '#e7c98e';
