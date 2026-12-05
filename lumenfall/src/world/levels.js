@@ -277,7 +277,7 @@ export const LEVELS = [
     floorTop: 18,
     parMs: 96000,
     targetMotes: 52,
-    ability: 'dash',
+    ability: 'nova',
     bossId: 'warden',
     secrets: 3,
     hint: 'Glowblooms restore your Ember — stand in their light',
@@ -360,7 +360,7 @@ export const LEVELS = [
     floorTop: 18,
     parMs: 108000,
     targetMotes: 56,
-    ability: 'nova',
+    ability: 'dash',
     secrets: 3,
     hint: 'Gloom Stalkers shrug off bolts — pierce them with the Void Dash',
     ops: [
