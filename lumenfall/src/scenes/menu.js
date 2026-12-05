@@ -211,7 +211,6 @@ export class MenuScene {
       this._toggleRow('Aim Assist', 'aimAssist'),
       { label: 'Dodge Window', get value() { return `${Math.round(self.save.settings.dodgeWindow * 100)}%`; }, onLeft: () => this._adjustDodgeWindow(-0.1), onRight: () => this._adjustDodgeWindow(0.1) },
       this._toggleRow('Reduced Flashes', 'reducedFlashes'),
-      this._enumRow('Particle Quality', 'particleQuality', ['Off', 'Low', 'Full']),
       this._toggleRow('Show FPS', 'showFps'),
       { label: 'Fullscreen', value: '⤢', onConfirm: () => this._toggleFullscreen() },
       { label: 'Audio Settings  ▸', onConfirm: () => this._goto('audio') },
