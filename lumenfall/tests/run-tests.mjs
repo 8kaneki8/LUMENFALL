@@ -446,7 +446,7 @@ const chestSave = new SaveManager({ storage: 'memory' });
 chestSave.load();
 const chestGame = makeGame(chestSave);
 const chestPlay = new PlayScene(chestGame);
-chestPlay.enter({ index: 0, checkpoint: -1 });
+chestPlay.enter({ index: 2, checkpoint: -1 });
 chestPlay.orb.x = chestPlay.player.x;
 chestPlay.orb.y = chestPlay.player.y;
 chestPlay._updateProps(1 / 60);
@@ -454,8 +454,10 @@ ok(chestPlay.orb.opened && chestSave.hasAbility('dash'), 'approaching the Dash c
 chestPlay._updateProps(0.8);
 ok(chestPlay.orb.taken, 'ability chest completes its opening animation');
 const chestReload = new PlayScene(makeGame(chestSave));
-chestReload.enter({ index: 0, checkpoint: -1 });
+chestReload.enter({ index: 2, checkpoint: -1 });
 ok(chestReload.orb.taken, 'collected ability chest stays collected after rebuilding the stage');
+noThrow(() => chestPlay._drawMiniMap(makeCtx(), false), 'compact minimap renders without runtime errors');
+noThrow(() => chestPlay._drawMiniMap(makeCtx(), true), 'expanded area map renders without runtime errors');
 
 const playerScreen = play.cam.worldToScreen(play.player.x, play.player.y);
 ok(playerScreen.y - play.player.h / 2 >= 0 && playerScreen.y + play.player.h / 2 <= 360,
