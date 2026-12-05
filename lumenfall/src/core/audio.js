@@ -743,40 +743,49 @@ export class Audio {
     lfoGain.connect(filt.frequency);
 
     // A quiet tonal drone adds place-specific colour.
-    let drone = null, droneGain = null;
+    let drone = null, droneGain = null, dlfo = null;
     if (cfg.tone > 0) {
       drone = ctx.createOscillator();
       drone.type = 'sine';
       drone.frequency.value = id === 'void' ? 41 : id === 'water' ? 87 : 110;
       droneGain = ctx.createGain();
       droneGain.gain.value = cfg.tone * 0.09;
-      const dlfo = ctx.createOscillator();
+      dlfo = ctx.createOscillator();
       dlfo.frequency.value = 0.045;
       const dg = ctx.createGain();
       dg.gain.value = 3;
       dlfo.connect(dg); dg.connect(drone.frequency);
-      dlfo.start();
+      dlfo.start(now);
       drone.connect(droneGain);
       droneGain.connect(this.buses.ambient);
     }
 
     src.connect(filt); filt.connect(g); g.connect(this.buses.ambient);
     src.start(now); lfo.start(now);
-    this._amb = { src, filt, g, lfo, drone, droneGain };
+    this._amb = { src, filt, g, lfo, drone, droneGain, dlfo };
   }
 
   _stopAmbience() {
     if (!this._amb) return;
-    const { src, g, lfo, drone } = this._amb;
+    const { src, filt, g, lfo, drone, droneGain, dlfo } = this._amb;
     const now = this.ctx.currentTime;
     try {
       g.gain.cancelScheduledValues(now);
       g.gain.setValueAtTime(Math.max(0.0001, g.gain.value), now);
       g.gain.linearRampToValueAtTime(0.0001, now + 0.8);
-      src.stop(now + 0.9);
-      lfo.stop(now + 0.9);
-      if (drone) drone.stop(now + 0.9);
-    } catch { /* already stopped */ }
+    } catch { /* gain automation may already be disconnected */ }
+    // Stop every oscillator, including the drone's pitch-modulation LFO.
+    for (const node of [src, lfo, drone, dlfo]) {
+      if (!node) continue;
+      try { node.stop(now + 0.9); } catch { /* already stopped */ }
+    }
+    // Release graph references once the fade has completed.
+    try {
+      src.onended = () => { try { src.disconnect(); filt.disconnect(); g.disconnect(); } catch {} };
+      lfo.onended = () => { try { lfo.disconnect(); } catch {} };
+      if (drone) drone.onended = () => { try { drone.disconnect(); droneGain?.disconnect(); } catch {} };
+      if (dlfo) dlfo.onended = () => { try { dlfo.disconnect(); } catch {} };
+    } catch { /* nodes may already be closed */ }
     this._amb = null;
   }
 
