@@ -271,6 +271,22 @@ const ws = cam.worldToScreen(cam.renderX + 10, cam.renderY + 20);
 near(ws.x, 10, 1, 'worldToScreen x');
 near(ws.y, 20, 1, 'worldToScreen y');
 
+// Regression: applying the camera must subtract its world offset so the
+// camera's world-space origin lands at screen-space (0, 0) at zoom 1.
+const transformCalls = [];
+const transformCam = new Camera(640, 360);
+transformCam.x = 100;
+transformCam.y = 50;
+transformCam.apply({
+  translate: (...args) => transformCalls.push(['translate', ...args]),
+  rotate: (...args) => transformCalls.push(['rotate', ...args]),
+  scale: (...args) => transformCalls.push(['scale', ...args]),
+});
+eq(transformCalls[0][1], 320, 'camera transform anchors viewport centre x');
+eq(transformCalls[0][2], 180, 'camera transform anchors viewport centre y');
+eq(transformCalls[2][1], -420, 'camera transform subtracts camera x offset');
+eq(transformCalls[2][2], -230, 'camera transform subtracts camera y offset');
+
 // Regression: the camera must sit at the player's own level (vertical centre),
 // so the character never drifts toward the top of the screen.
 const camV = new Camera(640, 360);
