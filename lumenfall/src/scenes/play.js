@@ -179,6 +179,7 @@ export class PlayScene {
       this.checkpoints[this.checkpointIndex].lit = true;
     }
     this.orb = parsed.abilityOrb;
+    if (this.orb && this.save.hasAbility(this.orb.icon)) this.orb.taken = true;
     this.portal = parsed.portal ? { ...parsed.portal } : null;
     this.darkZones = parsed.darkZones;
     this.bossTrigger = parsed.bossTrigger;
@@ -551,21 +552,27 @@ export class PlayScene {
       }
     }
 
-    // Ability orb
+    // Ability chests unlock once, then remain visible through their opening animation.
     if (this.orb && !this.orb.taken) {
-      const bob = Math.sin(this.t * 1.8 + this.orb.seed * 4) * 3.4;
-      if (Math.hypot(this.orb.x - p.x, (this.orb.y + bob) - p.y) < 24) {
-        this.orb.taken = true;
-        const id = this.orb.icon;
-        p.unlock(id);
-        this.save.unlockAbility(id);
-        this.audio.playSfx('unlock', { vol: 0.9 });
-        this.audio.playSfx('achievement', { vol: 0.6, delay: 0.18 });
-        this.cam.flashScreen('#ffe9a8', 0.4, 1.8);
-        this.cam.addTrauma(0.3);
-        this.particles.emit('nova', this.orb.x, this.orb.y, { count: 40, speedScale: 1.2 });
-        const info = this.game.abilityInfo(id);
-        this.banner = { text: info ? `${info.name} unlocked` : 'Power unlocked', t: 0, dur: 3.0, big: true };
+      if (this.orb.opened) {
+        this.orb.openT = (this.orb.openT || 0) + dt;
+        if (this.orb.openT >= 0.78) this.orb.taken = true;
+      } else {
+        const bob = Math.sin(this.t * 1.8 + this.orb.seed * 4) * 3.4;
+        if (Math.hypot(this.orb.x - p.x, (this.orb.y + bob) - p.y) < 24) {
+          this.orb.opened = true;
+          this.orb.openT = 0;
+          const id = this.orb.icon;
+          p.unlock(id);
+          this.save.unlockAbility(id);
+          this.audio.playSfx('unlock', { vol: 0.9 });
+          this.audio.playSfx('achievement', { vol: 0.6, delay: 0.18 });
+          this.cam.flashScreen('#ffe9a8', 0.4, 1.8);
+          this.cam.addTrauma(0.3);
+          this.particles.emit('nova', this.orb.x, this.orb.y, { count: 40, speedScale: 1.2 });
+          const info = this.game.abilityInfo(id);
+          this.banner = { text: info ? `${info.name} unlocked` : 'Power unlocked', t: 0, dur: 3.0, big: true };
+        }
       }
     }
 
