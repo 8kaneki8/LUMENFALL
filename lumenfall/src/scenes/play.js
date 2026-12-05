@@ -92,6 +92,7 @@ export class PlayScene {
 
     this.pause = null;
     this.results = null;
+    this.mapOpen = false;
 
     this._fade = 0;
   }
@@ -401,6 +402,7 @@ export class PlayScene {
     if (this.banner) { this.banner.t += rawDt; if (this.banner.t > this.banner.dur) this.banner = null; }
 
     if (this.input.justPressed('PAUSE')) { this._openPause(); return; }
+    if (this.input.justPressed('MAP')) this.mapOpen = !this.mapOpen;
 
     // ---- objects
     this._moveObjects(dt);
@@ -926,6 +928,9 @@ export class PlayScene {
     const p = this.player;
     ctx.save();
 
+    // --- compact live minimap (top-left, below health)
+    this._drawMiniMap(ctx, false);
+
     // --- hearts
     for (let i = 0; i < p.maxHp; i++) {
       const x = 18 + i * 17, y = 20;
@@ -988,6 +993,9 @@ export class PlayScene {
       text(ctx, this.def.hint, VW / 2, VH - 61, { size: 10, align: 'center', color: UI.text, alpha: a });
     }
 
+    // --- expanded map overlay
+    if (this.mapOpen && this.state === 'play') this._drawMiniMap(ctx, true);
+
     // --- interaction prompt
     this._drawPrompt(ctx);
 
@@ -1003,6 +1011,51 @@ export class PlayScene {
       });
     }
 
+    ctx.restore();
+  }
+
+
+  _drawMiniMap(ctx, expanded = false) {
+    if (!this.map || !this.player) return;
+    const w = expanded ? 520 : 148;
+    const h = expanded ? 250 : 48;
+    const x = expanded ? (VW - w) / 2 : 16;
+    const y = expanded ? (VH - h) / 2 : 54;
+    const pad = expanded ? 18 : 5;
+    const cellW = (w - pad * 2) / this.map.w;
+    const cellH = (h - pad * 2 - 10) / this.map.h;
+    ctx.save();
+    panel(ctx, x, y, w, h, { r: 8, fill: expanded ? 'rgba(5,7,15,0.96)' : 'rgba(5,7,15,0.76)', border: 'rgba(159,243,255,0.24)' });
+    text(ctx, expanded ? 'AREA MAP' : 'MAP', x + 9, y + 11, { size: expanded ? 9 : 7, color: UI.faint, letter: 1.4, weight: 700 });
+    const ox = x + pad, oy = y + pad + (expanded ? 8 : 7);
+    const mapW = w - pad * 2, mapH = h - pad * 2 - 10;
+    for (let cy = 0; cy < this.map.h; cy++) {
+      for (let cx = 0; cx < this.map.w; cx++) {
+        const ch = this.map.grid[cy][cx];
+        if (ch === ' ' || ch === '.') continue;
+        ctx.fillStyle = ch === '^' || ch === 'v' ? 'rgba(255,105,120,0.85)' :
+          ch === '=' ? 'rgba(159,243,255,0.72)' :
+          ch === '~' ? 'rgba(70,150,210,0.65)' :
+          ch === ':' ? 'rgba(190,150,100,0.72)' : 'rgba(165,177,205,0.7)';
+        ctx.fillRect(ox + cx * cellW, oy + cy * cellH, Math.max(1, cellW * 0.86), Math.max(1, cellH * 0.78));
+      }
+    }
+    const px = ox + (this.player.x / (this.map.w * TILE)) * mapW;
+    const py = oy + (this.player.y / (this.map.h * TILE)) * mapH;
+    ctx.fillStyle = '#fff4c8';
+    ctx.shadowColor = UI.ember;
+    ctx.shadowBlur = 8;
+    ctx.beginPath(); ctx.arc(px, py, expanded ? 4 : 2.5, 0, TAU); ctx.fill();
+    ctx.shadowBlur = 0;
+    const vx = ox + (this.cam.x / (this.map.w * TILE)) * mapW;
+    const vy = oy + (this.cam.y / (this.map.h * TILE)) * mapH;
+    const vw = (VW / (this.map.w * TILE)) * mapW;
+    const vh = (VH / (this.map.h * TILE)) * mapH;
+    ctx.strokeStyle = 'rgba(255,244,200,0.75)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(vx, vy, Math.max(2, vw), Math.max(2, vh));
+    if (!expanded) text(ctx, 'M', x + w - 10, y + 11, { size: 7, color: UI.dim, align: 'center' });
+    else text(ctx, 'M / TAB  CLOSE', x + w - 12, y + 11, { size: 7, color: UI.dim, align: 'right' });
     ctx.restore();
   }
 
