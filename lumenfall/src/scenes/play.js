@@ -110,7 +110,10 @@ export class PlayScene {
     this.cam.zoom = 1;
     this.cam.targetZoom = 1;
     this.cam.shakeMax = 14 * (this.settings.shake ?? 0.8);
-    if (this.settings.flashes === false || this.settings.reducedFlashes) this.cam.flashScreen = () => {};
+    this.cam.flashScreen = (color, strength, decay) => {
+      if (this.settings.flashes === false || this.settings.reducedFlashes) return;
+      Camera.prototype.flashScreen.call(this.cam, color, strength, decay);
+    };
 
     this.audio.playTheme(this.biome.music, { fade: 0.6 });
     this.audio.playAmbience(this.biome.ambient);
@@ -381,6 +384,7 @@ export class PlayScene {
   update(rawDt) {
     this.t += rawDt;
     this.stateT += rawDt;
+    this.cam.shakeMax = 14 * (this.settings.shake ?? 0.8);
 
     if (this.state === 'paused') { this._updatePause(rawDt); return; }
     if (this.state === 'intro') { this._updateIntro(rawDt); return; }
