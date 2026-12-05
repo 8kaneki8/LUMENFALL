@@ -736,7 +736,8 @@ export class PlayScene {
           this.audio.playTheme(this.biome.music, { fade: 0.3 });
         },
       },
-      { label: 'Settings', action: () => { this.pauseMode = 'settings'; this.pauseIndex = 0; } },
+      { label: 'Settings', action: () => { this.pauseMode = 'audio'; this.pauseIndex = 0; } },
+      { label: 'Gameplay Settings', action: () => { this.pauseMode = 'settings'; this.pauseIndex = 0; } },
       { label: 'Return to Map', action: () => { this.game.go('menu', { screen: 'map' }); } },
     ];
   }
