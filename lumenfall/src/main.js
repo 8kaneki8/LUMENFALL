@@ -20,6 +20,7 @@ import { LEVELS } from './world/levels.js';
 import { PlayScene } from './scenes/play.js';
 import { MenuScene } from './scenes/menu.js';
 import { Wipe, text, UI } from './ui/ui.js';
+import { MobileControls } from './ui/mobile-controls.js';
 
 /* -------------------------------------------------------------- constants */
 const VW = 640;
@@ -59,6 +60,8 @@ const game = {
 };
 
 /* ------------------------------------------------------- scene management */
+const mobileControls = new MobileControls(game);
+
 const scenes = {
   play: new PlayScene(game),
   menu: new MenuScene(game),
@@ -190,6 +193,7 @@ function frame(now) {
     // One input snapshot per frame: edge queries stay valid for this whole tick.
     input.beginFrame();
     if (current && typeof current.update === 'function') current.update(dt);
+    mobileControls.update(currentName, current);
     wipe.update(dt);
     save.update(dt);
     tickFps(dt);
@@ -325,4 +329,4 @@ boot().catch((err) => {
 });
 
 // Expose a tiny debug handle (harmless in production, useful in QA).
-window.LUMENFALL = { game, scenes, get scene() { return currentName; }, view };
+window.LUMENFALL = { game, scenes, mobileControls, get scene() { return currentName; }, view };
