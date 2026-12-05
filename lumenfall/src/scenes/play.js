@@ -103,6 +103,7 @@ export class PlayScene {
   /* ================================================================== enter */
   enter(params = {}) {
     this.index = clamp(params.index ?? 0, 0, this.save.data ? 4 : 4);
+    this.mapOpen = false;
     this.checkpointIndex = params.checkpoint ?? -1;
     this._build();
 
