@@ -221,7 +221,9 @@ export class Player {
       for (const u of world.updrafts) {
         if (this.x > u.x - u.w / 2 && this.x < u.x + u.w / 2 &&
             this.y > u.y - 20 && this.y < u.y + u.h + 20) {
-          updraft += u.force;
+          // Overlapping zones are a single environmental influence, not
+          // additive lift; stacking their force makes adjacent columns unstable.
+          updraft = Math.max(updraft, u.force);
         }
       }
     }

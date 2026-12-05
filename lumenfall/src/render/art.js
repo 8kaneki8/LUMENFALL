@@ -772,7 +772,7 @@ function drawStalker(ctx, e, t) {
   fillRR(ctx, -2, -8, 5, 16, 2, C.plate);
   ctx.strokeStyle = withAlpha(C.crack, 0.5 + guard * 0.4);
   ctx.lineWidth = 1;
-  ctx.strokeRR(ctx, -2, -8, 5, 16, 2, withAlpha(C.crack, 0.5 + guard * 0.4));
+  strokeRR(ctx, -2, -8, 5, 16, 2, withAlpha(C.crack, 0.5 + guard * 0.4));
   ctx.restore();
   hurtTint(ctx, e, 26, 34);
   ctx.restore();
@@ -1088,7 +1088,7 @@ function drawAurel(ctx, b, t) {
   fillRR(ctx, -13, -26, 26, 26, 9, C.body2);
   ctx.strokeStyle = withAlpha(phase >= 2 ? '#ff5a8a' : C.aura, 0.45);
   ctx.lineWidth = 1.3;
-  ctx.strokeRR(ctx, -13, -26, 26, 26, 9, withAlpha(phase >= 2 ? '#ff5a8a' : C.aura, 0.45));
+  strokeRR(ctx, -13, -26, 26, 26, 9, withAlpha(phase >= 2 ? '#ff5a8a' : C.aura, 0.45));
   // chest void — the stolen light
   const pulse = 0.55 + 0.45 * Math.sin(t * 2.6);
   glow(ctx, 0, -14, 26 * pulse, phase >= 2 ? '#ff5a8a' : '#fff', 0.75);
@@ -1300,7 +1300,7 @@ export function drawCache(ctx, c, t, opened) {
   fillRR(ctx, -8, -10, 16, 11, 2, opened ? '#3a3128' : '#6a5636');
   ctx.strokeStyle = withAlpha('#e0a552', 0.7);
   ctx.lineWidth = 1;
-  ctx.strokeRR(ctx, -8, -10, 16, 11, 2, withAlpha('#e0a552', 0.7));
+  strokeRR(ctx, -8, -10, 16, 11, 2, withAlpha('#e0a552', 0.7));
   // lid
   ctx.save();
   ctx.translate(0, -10);

@@ -44,7 +44,6 @@ export class PlayScene {
     this.input = game.input;
     this.audio = game.audio;
     this.save = game.save;
-    this.settings = game.save.settings;
 
     this.map = null;
     this.backdrop = null;
@@ -97,6 +96,9 @@ export class PlayScene {
     this._fade = 0;
   }
 
+  // Always read the current profile object; SaveManager.load() replaces it.
+  get settings() { return this.save.settings; }
+
   /* ================================================================== enter */
   enter(params = {}) {
     this.index = clamp(params.index ?? 0, 0, this.save.data ? 4 : 4);
@@ -127,6 +129,19 @@ export class PlayScene {
 
   /* ================================================================== build */
   _build() {
+    // Stage-scoped values must not leak when a stage is entered or rebuilt.
+    this.t = 0;
+    this.time = 0;
+    this.stageTime = 0;
+    this.stageDamage = 0;
+    this.stageMotes = 0;
+    this.stageSecrets = 0;
+    this.deaths = 0;
+    this.kills = { dash: 0, bolt: 0, nova: 0, total: 0 };
+    this.results = null;
+    this.banner = null;
+    this.hitStopT = 0;
+
     const def = this.game.levels[this.index];
     const parsed = parseLevel(def);
     this.level = parsed;

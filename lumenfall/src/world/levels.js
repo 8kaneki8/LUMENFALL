@@ -140,7 +140,9 @@ export function buildLevel(def) {
   // Updraft markers become real zones (columns of rising air).
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
-      if (rows[y][x] === 'R') {
+      // Only the top tile of a vertical run creates a zone; otherwise
+      // every tile in the column creates a progressively overlapping zone.
+      if (rows[y][x] === 'R' && (y === 0 || rows[y - 1][x] !== 'R')) {
         let h = 1;
         while (y + h < H && rows[y + h][x] === 'R') h++;
         objects.updrafts.push({
@@ -695,7 +697,10 @@ export function parseLevel(def) {
       const px = x * TILE + TILE / 2;
       const py = y * TILE + TILE / 2;
       if (ch === '@') {
-        playerSpawn = { x: px, y: py };
+        // Player coordinates are the body centre. When the marker sits one
+        // tile above solid ground, align the 24px body exactly on the surface
+        // instead of spawning it four pixels inside the floor.
+        playerSpawn = { x: px, y: isStandable(x, y) ? (y + 1) * TILE - 12 : py };
       } else if (ch === 'o') {
         props.push({ kind: 'mote', x: px, y: py, seed: rng.next(), taken: false });
         moteCount++;
