@@ -118,6 +118,8 @@ const prof = save.load();
 eq(typeof prof.settings.music, 'number', 'default settings.music is numeric');
 ok(Array.isArray(save.progress.abilities) && save.progress.abilities.includes('bolt'), 'starts with bolt');
 ok(!save.hasAbility('dash'), 'dash locked initially');
+eq(save.settings.difficulty, 1, 'normal difficulty is the default');
+eq(save.settings.dodgeWindow, 1, 'default dodge window is neutral');
 save.unlockAbility('dash');
 ok(save.hasAbility('dash'), 'dash unlocked');
 eq(save.progress.unlockedStages, 1, 'exactly one stage unlocked at start');
@@ -190,6 +192,11 @@ buf.beginFrame();
 buf._press('JUMP');
 ok(buf.consume('JUMP'), 'buffered press consumed');
 ok(!buf.consume('JUMP'), 'the same press cannot be consumed twice');
+const mouseAttack = new Input();
+mouseAttack._press('ATTACK');
+mouseAttack._release('ATTACK');
+ok(mouseAttack.consume('ATTACK', 150), 'a quick mouse click remains buffered until gameplay consumes it');
+ok(!mouseAttack.consume('ATTACK', 150), 'a mouse click can only trigger one attack');
 
 // nav(): discrete edge then gamepad repeat.
 const navInput = new Input();
