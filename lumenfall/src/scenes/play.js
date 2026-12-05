@@ -856,7 +856,7 @@ export class PlayScene {
       Art.drawCache(ctx, c, this.t, c.opened);
     }
     // Ability orb
-    if (this.orb && !this.orb.taken) Art.drawAbilityOrb(ctx, this.orb, this.t);
+    if (this.orb && !this.orb.taken) Art.drawAbilityChest(ctx, this.orb, this.t);
     // Portal
     if (this.portal) Art.drawPortal(ctx, this.portal, this.t, this.portal.active);
   }
