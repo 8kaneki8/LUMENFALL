@@ -192,7 +192,7 @@ export const LEVELS = [
     floorTop: 16,
     parMs: 82000,
     targetMotes: 46,
-    ability: 'dash',
+    ability: null,
     secrets: 3,
     hint: 'Move with A / D · Jump with SPACE · Attack with LEFT CLICK',
     ops: [
@@ -260,7 +260,6 @@ export const LEVELS = [
       E(118, 15, '2'),
       E(122, 15, '1'),
       { o: 'bloom', x: 119, y: 15 },
-      { o: 'orb', x: 124, y: 12 },
       { o: 'portal', x: 126, y: 15 },
       { o: 'motes', x: 120, y: 13, step: 1, count: 3 },
     ],
@@ -278,7 +277,7 @@ export const LEVELS = [
     floorTop: 18,
     parMs: 96000,
     targetMotes: 52,
-    ability: 'wings',
+    ability: 'nova',
     bossId: 'warden',
     secrets: 3,
     hint: 'Glowblooms restore your Ember — stand in their light',
@@ -361,7 +360,7 @@ export const LEVELS = [
     floorTop: 18,
     parMs: 108000,
     targetMotes: 56,
-    ability: 'nova',
+    ability: 'dash',
     secrets: 3,
     hint: 'Gloom Stalkers shrug off bolts — pierce them with the Void Dash',
     ops: [
@@ -433,7 +432,7 @@ export const LEVELS = [
       E(128, 17, '1'),
       { o: 'bloom', x: 122, y: 17 },
       { o: 'heal', x: 132, y: 17 },
-      { o: 'orb', x: 126, y: 14 },
+      { o: 'orb', x: 34, y: 15 },
       { o: 'portal', x: 134, y: 17 },
     ],
   },
@@ -450,10 +449,10 @@ export const LEVELS = [
     floorTop: 22,
     parMs: 124000,
     targetMotes: 60,
-    ability: 'glide',
+    ability: 'wings',
     bossId: 'bellwright',
     secrets: 3,
-    hint: 'Hold JUMP while falling to ride the Ember Glide',
+    hint: 'Find the Double Jump relic to reach higher paths',
     ops: [
       F(0, 144, 22),
 
@@ -523,7 +522,7 @@ export const LEVELS = [
       F(132, 12, 22),
       BOX(132, 5, 12, 2),
       { o: 'boss', x: 140, y: 21 },
-      { o: 'orb', x: 134, y: 19 },
+      { o: 'orb', x: 52, y: 12 },
     ],
     objects: {
       saws: [
@@ -556,10 +555,10 @@ export const LEVELS = [
     floorTop: 22,
     parMs: 140000,
     targetMotes: 64,
-    ability: null,
+    ability: 'glide',
     bossId: 'aurel',
     secrets: 3,
-    hint: 'Every lesson, one last time',
+    hint: 'Master every power before facing the Unlit Crown',
     ops: [
       F(0, 150, 22),
 
@@ -641,6 +640,7 @@ export const LEVELS = [
       { o: 'bloom', x: 128, y: 21 },
       { o: 'checkpoint', x: 132, y: 21 },
       { o: 'motes', x: 133, y: 19, step: 2, count: 4 },
+      { o: 'orb', x: 137, y: 19 },
       { o: 'boss', x: 145, y: 21 },
       { o: 'heal', x: 135, y: 21 },
     ],

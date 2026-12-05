@@ -232,7 +232,7 @@ export class MenuScene {
 
   _controlsRows() {
     const rows = ACTIONS.map((a) => ({
-      label: a,
+      label: a === 'DASH' ? 'DASH (unlock in later stages)' : a === 'ATTACK' ? 'ATTACK (mouse / keyboard)' : a,
       value: HUMAN_KEY(this.input.bindings[a][0]),
       hint: this.input.bindings[a].map(HUMAN_KEY).join('  /  '),
       onConfirm: () => this._beginCapture(a),
@@ -658,7 +658,7 @@ export class MenuScene {
 
   /* ------------------------------------------------------------- controls */
   _drawControls(ctx) {
-    title(ctx, 'CONTROLS', VW / 2, 34, { size: 20, sub: 'Keyboard · rebind anything' });
+    title(ctx, 'CONTROLS', VW / 2, 34, { size: 20, sub: 'Keyboard + Mouse · select an action, then press a key or mouse button' });
     this.nav.draw(ctx, this.t);
 
     if (this.capture) {
@@ -844,7 +844,7 @@ export class MenuScene {
     if (this.screen === 'intro') return;
     let hint = '↑ ↓  navigate   ·   ENTER  select   ·   ESC  back';
     if (this.screen === 'settings' || this.screen === 'audio') hint = '← →  adjust   ·   ENTER  toggle   ·   ESC  back';
-    else if (this.screen === 'controls') hint = 'ENTER  rebind   ·   ESC  back';
+    else if (this.screen === 'controls') hint = 'ENTER  rebind   ·   press a key or LEFT CLICK   ·   ESC  back';
     else if (this.screen === 'credits') hint = 'any key  ·  back';
     else if (this.screen === 'map') hint = '↑ ↓  choose a stage   ·   ENTER  enter   ·   ESC  back';
     text(ctx, hint, VW / 2, VH - 12, { size: 8.5, align: 'center', color: UI.faint, letter: 1.2, weight: 600 });

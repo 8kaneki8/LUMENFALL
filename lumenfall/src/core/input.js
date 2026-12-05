@@ -28,7 +28,7 @@ export const DEFAULT_BINDINGS = {
   UP: ['ArrowUp', 'KeyW'],
   DOWN: ['ArrowDown', 'KeyS'],
   JUMP: ['Space', 'KeyZ'],
-  ATTACK: ['KeyJ', 'KeyX'],
+  ATTACK: ['Mouse0', 'KeyJ', 'KeyX'],
   DASH: ['KeyK', 'KeyC', 'ShiftLeft'],
   SPECIAL: ['KeyL', 'KeyV'],
   INTERACT: ['KeyE', 'KeyF'],
@@ -40,6 +40,9 @@ export const DEFAULT_BINDINGS = {
 
 export const HUMAN_KEY = (code) => {
   if (!code) return '—';
+  if (code === 'Mouse0') return 'Mouse Left';
+  if (code === 'Mouse1') return 'Mouse Right';
+  if (code === 'Mouse2') return 'Mouse Middle';
   if (code.startsWith('Key')) return code.slice(3);
   if (code.startsWith('Digit')) return code.slice(5);
   if (code.startsWith('Arrow')) return code.slice(5) + ' Arrow';
@@ -109,21 +112,30 @@ export class Input {
     this._onKeyUp = (e) => this._keyUp(e);
     this._onBlur = () => this.releaseAll();
     this._onPointerDown = (e) => {
-      if (e.button !== 0 || this.captureAction) return;
+      const code = `Mouse${e.button}`;
+      if (this.captureAction) {
+        e.preventDefault();
+        this._endCapture(code);
+        return;
+      }
+      if (!(this.bindings.ATTACK || []).includes(code)) return;
+      e.preventDefault();
       this.lastDevice = 'mouse';
       this.mouseButtons.add(e.button);
       this._press('ATTACK');
     };
     this._onPointerUp = (e) => {
-      if (e.button !== 0) return;
       this.mouseButtons.delete(e.button);
-      if (!this.mouseButtons.size) this._release('ATTACK');
+      const mouseAttackHeld = (this.bindings.ATTACK || []).some((code) =>
+        code.startsWith('Mouse') && this.mouseButtons.has(Number(code.slice(5))));
+      const keyAttackHeld = (this.bindings.ATTACK || []).some((code) => this.keysDown.has(code));
+      if (!mouseAttackHeld && !keyAttackHeld) this._release('ATTACK');
     };
     this._onPad = () => this._scanPads();
     target.addEventListener('keydown', this._onKeyDown, { passive: false });
     target.addEventListener('keyup', this._onKeyUp, { passive: false });
     target.addEventListener('blur', this._onBlur);
-    target.addEventListener('pointerdown', this._onPointerDown, { passive: true });
+    target.addEventListener('pointerdown', this._onPointerDown, { passive: false });
     target.addEventListener('pointerup', this._onPointerUp, { passive: true });
     target.addEventListener('pointercancel', this._onPointerUp, { passive: true });
     window.addEventListener('gamepadconnected', this._onPad);
@@ -256,7 +268,10 @@ export class Input {
   _rawDown(action) {
     if (this.actions.get(action)) return true;
     const b = this.bindings[action];
-    if (b) for (const c of b) if (this.keysDown.has(c)) return true;
+    if (b) for (const c of b) {
+      if (c.startsWith('Mouse') && this.mouseButtons.has(Number(c.slice(5)))) return true;
+      if (this.keysDown.has(c)) return true;
+    }
     return false;
   }
 

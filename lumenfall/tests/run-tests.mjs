@@ -166,6 +166,8 @@ G('input · bindings, edges, buffering, nav');
 const input = new Input();
 input.applyBindings(null);
 ok(Array.isArray(input.bindings.JUMP) && input.bindings.JUMP.includes('Space'), 'defaults survive null bindings');
+eq(DEFAULT_BINDINGS.ATTACK[0], 'Mouse0', 'left mouse button is the primary attack binding');
+eq(HUMAN_KEY('Mouse0'), 'Mouse Left', 'mouse binding has a readable label');
 input.bindings.JUMP = ['KeyQ'];
 input.beginFrame();
 press(input, 'Space');
@@ -194,6 +196,11 @@ buf._press('JUMP');
 ok(buf.consume('JUMP'), 'buffered press consumed');
 ok(!buf.consume('JUMP'), 'the same press cannot be consumed twice');
 const mouseAttack = new Input();
+mouseAttack.mouseButtons.add(0);
+mouseAttack.beginFrame();
+ok(mouseAttack.isDown('ATTACK'), 'left mouse button maps to ATTACK');
+mouseAttack.mouseButtons.delete(0);
+mouseAttack.beginFrame();
 mouseAttack._press('ATTACK');
 mouseAttack._release('ATTACK');
 ok(mouseAttack.consume('ATTACK', 150), 'a quick mouse click remains buffered until gameplay consumes it');
@@ -218,6 +225,11 @@ eq(applied.bindings.LEFT[0], 'KeyH', 'serialise/applyBindings round-trips');
 /* ========================================================== levels tests */
 G('levels · parse integrity for every stage');
 eq(LEVELS.length, STAGE_COUNT, 'STAGE_COUNT matches LEVELS');
+eq(LEVELS[0].ability, null, 'opening stage does not grant Dash or Double Jump');
+eq(LEVELS[1].ability, 'nova', 'Stage 2 keeps its own Lumen Nova reward');
+eq(LEVELS[2].ability, 'dash', 'Void Dash is moved to Stage 3');
+eq(LEVELS[3].ability, 'wings', 'Double Jump is moved to Stage 4');
+eq(LEVELS[4].ability, 'glide', 'final stage retains the Ember Glide reward');
 for (const def of LEVELS) {
   const parsed = noThrowReturn(() => parseLevel(def));
   if (!parsed) { ok(false, `${def.id} failed to parse`); continue; }
@@ -434,7 +446,7 @@ const chestSave = new SaveManager({ storage: 'memory' });
 chestSave.load();
 const chestGame = makeGame(chestSave);
 const chestPlay = new PlayScene(chestGame);
-chestPlay.enter({ index: 0, checkpoint: -1 });
+chestPlay.enter({ index: 2, checkpoint: -1 });
 chestPlay.orb.x = chestPlay.player.x;
 chestPlay.orb.y = chestPlay.player.y;
 chestPlay._updateProps(1 / 60);
@@ -442,8 +454,10 @@ ok(chestPlay.orb.opened && chestSave.hasAbility('dash'), 'approaching the Dash c
 chestPlay._updateProps(0.8);
 ok(chestPlay.orb.taken, 'ability chest completes its opening animation');
 const chestReload = new PlayScene(makeGame(chestSave));
-chestReload.enter({ index: 0, checkpoint: -1 });
+chestReload.enter({ index: 2, checkpoint: -1 });
 ok(chestReload.orb.taken, 'collected ability chest stays collected after rebuilding the stage');
+noThrow(() => chestPlay._drawMiniMap(makeCtx(), false), 'compact minimap renders without runtime errors');
+noThrow(() => chestPlay._drawMiniMap(makeCtx(), true), 'expanded area map renders without runtime errors');
 
 const playerScreen = play.cam.worldToScreen(play.player.x, play.player.y);
 ok(playerScreen.y - play.player.h / 2 >= 0 && playerScreen.y + play.player.h / 2 <= 360,
