@@ -155,8 +155,12 @@ export class Player {
     this.hp -= dmg;
     this.stats.damageTaken += dmg;
     this.hurtFlash = 1;
-    const assist = world && world.settings && world.settings.assistMode;
-    this.iframes = assist ? PLAYER.IFRAME_ASSIST : PLAYER.IFRAME;
+    const settings = world && world.settings || {};
+    const assist = !!settings.assistMode;
+    const difficulty = Number(settings.difficulty ?? 1);
+    const difficultyFactor = difficulty <= 0 ? 1.35 : difficulty >= 2 ? 0.82 : 1;
+    const dodgeWindow = clamp(Number(settings.dodgeWindow ?? 1), 0.5, 1.5);
+    this.iframes = (assist ? PLAYER.IFRAME_ASSIST : PLAYER.IFRAME) * difficultyFactor * dodgeWindow;
     if (world) {
       world.particles.emit('hurt', this.x, this.y - 4, { count: 14 });
       world.cam.addTrauma(0.35);
@@ -310,7 +314,7 @@ export class Player {
       }
 
       // --- ember bolt
-      const attackPressed = input.justPressed('ATTACK');
+      const attackPressed = input.consume('ATTACK', 150);
       if (attackPressed && this.boltCd <= 0 && this.has('bolt') && this.ember01 >= PLAYER.BOLT_EMBER) {
         this.boltCd = PLAYER.BOLT_CD;
         this.addEmber(-PLAYER.BOLT_EMBER);
