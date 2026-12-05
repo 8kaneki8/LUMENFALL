@@ -127,7 +127,7 @@ export class Input {
     target.addEventListener('keydown', this._onKeyDown, { passive: false });
     target.addEventListener('keyup', this._onKeyUp, { passive: false });
     target.addEventListener('blur', this._onBlur);
-    target.addEventListener('pointerdown', this._onPointerDown, { passive: true });
+    target.addEventListener('pointerdown', this._onPointerDown, { passive: false });
     target.addEventListener('pointerup', this._onPointerUp, { passive: true });
     target.addEventListener('pointercancel', this._onPointerUp, { passive: true });
     window.addEventListener('gamepadconnected', this._onPad);
