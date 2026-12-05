@@ -1488,3 +1488,60 @@ export function drawPhasePip(ctx, x, y, r, filled) {
 }
 
 export { easeInOutSine, mixHex };
+
+
+/** Ability reward chest — replaces the floating orb presentation while keeping
+ * the existing, save-backed ability pickup contract intact. */
+export function drawAbilityChest(ctx, orb, t) {
+  const bob = Math.sin(t * 2.2 + (orb.seed || 0) * 5) * 2.5;
+  const hue = orb.icon === 'dash' ? '#9ff3ff' : orb.icon === 'wings' ? '#c9a6ff' : '#ffcf78';
+  ctx.save();
+  ctx.translate(orb.x, orb.y + bob);
+  ctx.globalCompositeOperation = 'lighter';
+  const halo = ctx.createRadialGradient(0, -3, 2, 0, -3, 28);
+  halo.addColorStop(0, hue + '88');
+  halo.addColorStop(1, hue + '00');
+  ctx.fillStyle = halo;
+  ctx.beginPath(); ctx.arc(0, -3, 28, 0, TAU); ctx.fill();
+  ctx.globalCompositeOperation = 'source-over';
+
+  // Reinforced chest body.
+  const body = ctx.createLinearGradient(0, -2, 0, 15);
+  body.addColorStop(0, '#6b536f');
+  body.addColorStop(1, '#211d35');
+  ctx.fillStyle = body;
+  rrPath(ctx, -12, -2, 24, 17, 3); ctx.fill();
+  ctx.strokeStyle = withAlpha(hue, 0.9);
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  // Hinged lid swings open after the ability is claimed.
+  const open01 = clamp((orb.openT || 0) / 0.58, 0, 1) * (orb.opened ? 1 : 0);
+  ctx.save();
+  ctx.translate(0, -2);
+  ctx.rotate(-open01 * 0.92);
+  ctx.fillStyle = '#9a7954';
+  rrPath(ctx, -13, -7, 26, 8, 3); ctx.fill();
+  ctx.strokeStyle = withAlpha('#fff0c4', 0.75);
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(-10, -5); ctx.lineTo(10, -5); ctx.stroke();
+  ctx.restore();
+
+  // Central lock and ability rune.
+  ctx.fillStyle = '#e7c98e';
+  rrPath(ctx, -3, 2, 6, 8, 1.5); ctx.fill();
+  ctx.fillStyle = '#211d35';
+  ctx.beginPath(); ctx.arc(0, 5, 1.2, 0, TAU); ctx.fill();
+  glow(ctx, 0, -13, 7, hue, 0.8);
+  ctx.fillStyle = '#fff8df';
+  ctx.beginPath(); ctx.arc(0, -13, 2.2, 0, TAU); ctx.fill();
+
+  // Small orbiting sparks make ability chests distinct from ordinary caches.
+  for (let i = 0; i < 3; i++) {
+    const a = t * 1.3 + i * TAU / 3;
+    const x = Math.cos(a) * 18, y = -5 + Math.sin(a) * 10;
+    ctx.globalAlpha = 0.55 + 0.35 * Math.sin(t * 4 + i);
+    glow(ctx, x, y, 3.5, hue, 0.8);
+  }
+  ctx.restore();
+}

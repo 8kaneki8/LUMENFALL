@@ -199,6 +199,7 @@ export class MenuScene {
   }
 
   _settingsRows() {
+    const self = this;
     return [
       this._numRow('Screen Shake', 'shake', 0.1),
       this._toggleRow('Flashes', 'flashes'),
@@ -206,6 +207,10 @@ export class MenuScene {
       this._toggleRow('Scanlines', 'scanlines'),
       this._enumRow('Bloom Quality', 'bloomQuality', ['Off', 'Low', 'Full']),
       this._toggleRow('Assist Mode', 'assistMode'),
+      this._enumRow('Difficulty', 'difficulty', ['Story', 'Normal', 'Hard']),
+      this._toggleRow('Aim Assist', 'aimAssist'),
+      { label: 'Dodge Window', get value() { return `${Math.round(self.save.settings.dodgeWindow * 100)}%`; }, onLeft: () => this._adjustDodgeWindow(-0.1), onRight: () => this._adjustDodgeWindow(0.1) },
+      this._toggleRow('Reduced Flashes', 'reducedFlashes'),
       this._toggleRow('Show FPS', 'showFps'),
       { label: 'Fullscreen', value: '⤢', onConfirm: () => this._toggleFullscreen() },
       { label: 'Audio Settings  ▸', onConfirm: () => this._goto('audio') },
@@ -217,6 +222,7 @@ export class MenuScene {
   _audioRows() {
     return [
       this._numRow('Master Volume', 'master', 0.1),
+      this._numRow('Music', 'music', 0.1),
       this._numRow('Sound Effects', 'sfx', 0.1),
       this._numRow('Ambience', 'ambient', 0.1),
       { label: 'Test Tone', onConfirm: () => { this.audio.playSfx('unlock', { vol: 0.9 }); } },
@@ -300,6 +306,12 @@ export class MenuScene {
       onLeft() { self._cycle(key, -1, options.length); },
       onRight() { self._cycle(key, 1, options.length); },
     };
+  }
+
+  _adjustDodgeWindow(d) {
+    const v = clamp(Math.round((this.save.settings.dodgeWindow + d) * 10) / 10, 0.5, 1.5);
+    this.save.setSetting('dodgeWindow', v);
+    this.audio.playSfx('ui_move', { vol: 0.35, throttle: 45 });
   }
 
   _nudge(key, d) {

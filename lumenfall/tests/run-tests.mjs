@@ -14,6 +14,7 @@ import { NavList, Wipe } from '../src/ui/ui.js';
 import { TileMap, TILE, isSpawnChar } from '../src/world/tilemap.js';
 import { LEVELS, parseLevel, getLevelById, STAGE_COUNT } from '../src/world/levels.js';
 import { Backdrop, getBiome, BIOMES } from '../src/render/parallax.js';
+import * as Art from '../src/render/art.js';
 import { BOSSES, BOSS_FOR_STAGE, spawnBossForStage } from '../src/entities/bosses.js';
 import { ProjectileSystem } from '../src/entities/projectiles.js';
 import { PlayScene } from '../src/scenes/play.js';
@@ -118,6 +119,8 @@ const prof = save.load();
 eq(typeof prof.settings.music, 'number', 'default settings.music is numeric');
 ok(Array.isArray(save.progress.abilities) && save.progress.abilities.includes('bolt'), 'starts with bolt');
 ok(!save.hasAbility('dash'), 'dash locked initially');
+eq(save.settings.difficulty, 1, 'normal difficulty is the default');
+eq(save.settings.dodgeWindow, 1, 'default dodge window is neutral');
 save.unlockAbility('dash');
 ok(save.hasAbility('dash'), 'dash unlocked');
 eq(save.progress.unlockedStages, 1, 'exactly one stage unlocked at start');
@@ -190,6 +193,11 @@ buf.beginFrame();
 buf._press('JUMP');
 ok(buf.consume('JUMP'), 'buffered press consumed');
 ok(!buf.consume('JUMP'), 'the same press cannot be consumed twice');
+const mouseAttack = new Input();
+mouseAttack._press('ATTACK');
+mouseAttack._release('ATTACK');
+ok(mouseAttack.consume('ATTACK', 150), 'a quick mouse click remains buffered until gameplay consumes it');
+ok(!mouseAttack.consume('ATTACK', 150), 'a mouse click can only trigger one attack');
 
 // nav(): discrete edge then gamepad repeat.
 const navInput = new Input();
@@ -402,6 +410,7 @@ eq(proj.live, 0, 'projectile clear empties the system');
 
 /* ====================================================== biome backdrops */
 G('render · biomes & backdrops');
+noThrow(() => Art.drawAbilityChest(makeCtx(), { x: 40, y: 40, icon: 'dash', seed: 1 }, 0.5), 'ability chest renderer draws without runtime errors');
 for (const id of Object.keys(BIOMES)) {
   const biome = getBiome(id);
   ok(Array.isArray(biome.sky) && biome.sky.length >= 2, `${id} has a sky gradient`);
@@ -416,7 +425,26 @@ saveA.load();
 const gameA = makeGame(saveA);
 const play = new PlayScene(gameA);
 noThrow(() => play.enter({ index: 0, checkpoint: -1 }), 'PlayScene.enter');
+
 eq(play.state, 'intro', 'begins in the intro state');
+
+// Ability rewards are real, persistent chests: collect, animate, then remain
+// collected when the same stage is rebuilt from the saved profile.
+const chestSave = new SaveManager({ storage: 'memory' });
+chestSave.load();
+const chestGame = makeGame(chestSave);
+const chestPlay = new PlayScene(chestGame);
+chestPlay.enter({ index: 0, checkpoint: -1 });
+chestPlay.orb.x = chestPlay.player.x;
+chestPlay.orb.y = chestPlay.player.y;
+chestPlay._updateProps(1 / 60);
+ok(chestPlay.orb.opened && chestSave.hasAbility('dash'), 'approaching the Dash chest unlocks the ability and starts its opening');
+chestPlay._updateProps(0.8);
+ok(chestPlay.orb.taken, 'ability chest completes its opening animation');
+const chestReload = new PlayScene(makeGame(chestSave));
+chestReload.enter({ index: 0, checkpoint: -1 });
+ok(chestReload.orb.taken, 'collected ability chest stays collected after rebuilding the stage');
+
 const playerScreen = play.cam.worldToScreen(play.player.x, play.player.y);
 ok(playerScreen.y - play.player.h / 2 >= 0 && playerScreen.y + play.player.h / 2 <= 360,
   'player body is fully visible inside the viewport at stage start');
@@ -489,7 +517,7 @@ gameA.input.beginFrame(); play.update(1 / 60);
 release(gameA.input, 'ArrowRight');
 ok(saveA.settings.master > masterBefore, 'right on a slider raises and persists the master volume');
 
-play.pauseIndex = 3; // the 'Back' row in the audio submenu
+play.pauseIndex = 4; // the 'Back' row after adding the Music slider
 press(gameA.input, 'Enter');
 gameA.input.beginFrame(); play.update(1 / 60);
 release(gameA.input, 'Enter');

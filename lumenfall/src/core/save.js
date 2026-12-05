@@ -12,7 +12,7 @@ export const SAVE_VERSION = 3;
 export const ABILITIES = [
   { id: 'bolt',  name: 'Ember Bolt',  desc: 'Cast a mote of living fire.',        icon: 'bolt',  stage: 0 },
   { id: 'dash',  name: 'Void Dash',   desc: 'Phase through danger. Pierces armour.', icon: 'dash', stage: 1 },
-  { id: 'wings', name: 'Sylph Wings', desc: 'A second breath of flight.',         icon: 'wings', stage: 2 },
+  { id: 'wings', name: 'Double Jump', desc: 'Jump once more while airborne.', icon: 'wings', stage: 2 },
   { id: 'nova',  name: 'Lumen Nova',  desc: 'Release the Ember in a shockwave.',  icon: 'nova',  stage: 3 },
   { id: 'glide', name: 'Ember Glide', desc: 'Ride the thermals downward.',        icon: 'glide', stage: 4 },
 ];
@@ -45,6 +45,10 @@ export const DEFAULT_SETTINGS = {
   bloomQuality: 2,      // 0 off · 1 low · 2 full
   showFps: false,
   assistMode: false,    // extra i-frames + slower ember drain
+  difficulty: 1,        // 0 story · 1 normal · 2 hard
+  aimAssist: false,
+  dodgeWindow: 1,       // 0.5..1.5 multiplier
+  reducedFlashes: false,
   bindings: null,       // BaseInput bindings snapshot, null = defaults
 };
 

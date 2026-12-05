@@ -81,6 +81,7 @@ export class Input {
     this.onCapture = null;
 
     this.keysDown = new Set();
+    this.mouseButtons = new Set();
     this.actions = new Map();      // logical held state
     this.pressedAt = new Map();    // action -> perf time of most recent press
     this.releasedAt = new Map();
@@ -107,10 +108,24 @@ export class Input {
     this._onKeyDown = (e) => this._keyDown(e);
     this._onKeyUp = (e) => this._keyUp(e);
     this._onBlur = () => this.releaseAll();
+    this._onPointerDown = (e) => {
+      if (e.button !== 0 || this.captureAction) return;
+      this.lastDevice = 'mouse';
+      this.mouseButtons.add(e.button);
+      this._press('ATTACK');
+    };
+    this._onPointerUp = (e) => {
+      if (e.button !== 0) return;
+      this.mouseButtons.delete(e.button);
+      if (!this.mouseButtons.size) this._release('ATTACK');
+    };
     this._onPad = () => this._scanPads();
     target.addEventListener('keydown', this._onKeyDown, { passive: false });
     target.addEventListener('keyup', this._onKeyUp, { passive: false });
     target.addEventListener('blur', this._onBlur);
+    target.addEventListener('pointerdown', this._onPointerDown, { passive: true });
+    target.addEventListener('pointerup', this._onPointerUp, { passive: true });
+    target.addEventListener('pointercancel', this._onPointerUp, { passive: true });
     window.addEventListener('gamepadconnected', this._onPad);
     window.addEventListener('gamepaddisconnected', this._onPad);
     this._scanPads();
@@ -121,6 +136,9 @@ export class Input {
     target.removeEventListener('keydown', this._onKeyDown);
     target.removeEventListener('keyup', this._onKeyUp);
     target.removeEventListener('blur', this._onBlur);
+    target.removeEventListener('pointerdown', this._onPointerDown);
+    target.removeEventListener('pointerup', this._onPointerUp);
+    target.removeEventListener('pointercancel', this._onPointerUp);
     window.removeEventListener('gamepadconnected', this._onPad);
     window.removeEventListener('gamepaddisconnected', this._onPad);
     this._bound = false;
@@ -220,6 +238,7 @@ export class Input {
   releaseAll() {
     for (const a of ACTIONS) this.actions.set(a, false);
     this.keysDown.clear();
+    this.mouseButtons.clear();
     this.padDown.clear();
     this.padStick.x = this.padStick.y = 0;
   }

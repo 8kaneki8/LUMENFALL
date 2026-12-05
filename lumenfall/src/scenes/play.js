@@ -110,7 +110,10 @@ export class PlayScene {
     this.cam.zoom = 1;
     this.cam.targetZoom = 1;
     this.cam.shakeMax = 14 * (this.settings.shake ?? 0.8);
-    if (this.settings.flashes === false) this.cam.flashScreen = () => {};
+    this.cam.flashScreen = (color, strength, decay) => {
+      if (this.settings.flashes === false || this.settings.reducedFlashes) return;
+      Camera.prototype.flashScreen.call(this.cam, color, strength, decay);
+    };
 
     this.audio.playTheme(this.biome.music, { fade: 0.6 });
     this.audio.playAmbience(this.biome.ambient);
@@ -179,6 +182,7 @@ export class PlayScene {
       this.checkpoints[this.checkpointIndex].lit = true;
     }
     this.orb = parsed.abilityOrb;
+    if (this.orb && this.save.hasAbility(this.orb.icon)) this.orb.taken = true;
     this.portal = parsed.portal ? { ...parsed.portal } : null;
     this.darkZones = parsed.darkZones;
     this.bossTrigger = parsed.bossTrigger;
@@ -380,6 +384,7 @@ export class PlayScene {
   update(rawDt) {
     this.t += rawDt;
     this.stateT += rawDt;
+    this.cam.shakeMax = 14 * (this.settings.shake ?? 0.8);
 
     if (this.state === 'paused') { this._updatePause(rawDt); return; }
     if (this.state === 'intro') { this._updateIntro(rawDt); return; }
@@ -551,21 +556,27 @@ export class PlayScene {
       }
     }
 
-    // Ability orb
+    // Ability chests unlock once, then remain visible through their opening animation.
     if (this.orb && !this.orb.taken) {
-      const bob = Math.sin(this.t * 1.8 + this.orb.seed * 4) * 3.4;
-      if (Math.hypot(this.orb.x - p.x, (this.orb.y + bob) - p.y) < 24) {
-        this.orb.taken = true;
-        const id = this.orb.icon;
-        p.unlock(id);
-        this.save.unlockAbility(id);
-        this.audio.playSfx('unlock', { vol: 0.9 });
-        this.audio.playSfx('achievement', { vol: 0.6, delay: 0.18 });
-        this.cam.flashScreen('#ffe9a8', 0.4, 1.8);
-        this.cam.addTrauma(0.3);
-        this.particles.emit('nova', this.orb.x, this.orb.y, { count: 40, speedScale: 1.2 });
-        const info = this.game.abilityInfo(id);
-        this.banner = { text: info ? `${info.name} unlocked` : 'Power unlocked', t: 0, dur: 3.0, big: true };
+      if (this.orb.opened) {
+        this.orb.openT = (this.orb.openT || 0) + dt;
+        if (this.orb.openT >= 0.78) this.orb.taken = true;
+      } else {
+        const bob = Math.sin(this.t * 1.8 + this.orb.seed * 4) * 3.4;
+        if (Math.hypot(this.orb.x - p.x, (this.orb.y + bob) - p.y) < 24) {
+          this.orb.opened = true;
+          this.orb.openT = 0;
+          const id = this.orb.icon;
+          p.unlock(id);
+          this.save.unlockAbility(id);
+          this.audio.playSfx('unlock', { vol: 0.9 });
+          this.audio.playSfx('achievement', { vol: 0.6, delay: 0.18 });
+          this.cam.flashScreen('#ffe9a8', 0.4, 1.8);
+          this.cam.addTrauma(0.3);
+          this.particles.emit('nova', this.orb.x, this.orb.y, { count: 40, speedScale: 1.2 });
+          const info = this.game.abilityInfo(id);
+          this.banner = { text: info ? `${info.name} unlocked` : 'Power unlocked', t: 0, dur: 3.0, big: true };
+        }
       }
     }
 
@@ -698,9 +709,10 @@ export class PlayScene {
     }
     const row = rows[this.pauseIndex];
     if (nav.x && row && row.kind === 'slider') this._adjustVolume(row.key, nav.x * 0.05);
+    if (nav.x && row && row.kind === 'setting') row.adjust(nav.x);
     if (this.input.justPressed('PAUSE') || this.input.justPressed('CANCEL')) {
       this.audio.playSfx('ui_back', { vol: 0.5 });
-      if (this.pauseMode === 'audio') { this.pauseMode = 'root'; this.pauseIndex = 0; return; }
+      if (this.pauseMode === 'audio' || this.pauseMode === 'settings') { this.pauseMode = 'root'; this.pauseIndex = 0; return; }
       this.state = 'play';
       return;
     }
@@ -722,6 +734,7 @@ export class PlayScene {
 
   _pauseRows() {
     if (this.pauseMode === 'audio') return this._pauseAudioRows();
+    if (this.pauseMode === 'settings') return this._pauseSettingsRows();
     return [
       { label: 'Resume', action: () => { this.state = 'play'; } },
       { label: 'Restart from Checkpoint', action: () => { this._respawn(); } },
@@ -735,8 +748,15 @@ export class PlayScene {
         },
       },
       { label: 'Settings', action: () => { this.pauseMode = 'audio'; this.pauseIndex = 0; } },
+      { label: 'Gameplay Settings', action: () => { this.pauseMode = 'settings'; this.pauseIndex = 0; } },
       { label: 'Return to Map', action: () => { this.game.go('menu', { screen: 'map' }); } },
     ];
+  }
+
+  _pauseSettingsRows() {
+    const toggle = (label, key) => ({ label, kind: 'setting', value: this.settings[key] ? 'On' : 'Off', adjust: () => this.save.setSetting(key, !this.settings[key]), action: () => this.save.setSetting(key, !this.settings[key]) });
+    const difficulty = { label: 'Difficulty', kind: 'setting', value: ['Story', 'Normal', 'Hard'][clamp(this.settings.difficulty ?? 1, 0, 2)], adjust: (d) => this.save.setSetting('difficulty', clamp((this.settings.difficulty ?? 1) + d, 0, 2)), action: () => this.save.setSetting('difficulty', ((this.settings.difficulty ?? 1) + 1) % 3) };
+    return [difficulty, toggle('Assist Mode', 'assistMode'), toggle('Reduced Flashes', 'reducedFlashes'), { label: 'Back', action: () => { this.pauseMode = 'root'; this.pauseIndex = 0; } }];
   }
 
   _pauseAudioRows() {
@@ -744,6 +764,7 @@ export class PlayScene {
     return [
       slider('Master Volume', 'master'),
       slider('Sound Effects', 'sfx'),
+      slider('Music', 'music'),
       slider('Ambience', 'ambient'),
       { label: 'Back', action: () => { this.pauseMode = 'root'; this.pauseIndex = 0; } },
     ];
@@ -846,7 +867,7 @@ export class PlayScene {
       Art.drawCache(ctx, c, this.t, c.opened);
     }
     // Ability orb
-    if (this.orb && !this.orb.taken) Art.drawAbilityOrb(ctx, this.orb, this.t);
+    if (this.orb && !this.orb.taken) Art.drawAbilityChest(ctx, this.orb, this.t);
     // Portal
     if (this.portal) Art.drawPortal(ctx, this.portal, this.t, this.portal.active);
   }
