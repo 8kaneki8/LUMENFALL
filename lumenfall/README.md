@@ -5,8 +5,10 @@ put it out. You are **Cindra, the Sparkbearer** — carry the last Ember through
 ruined kingdom of Aurelia, spend your own light as a weapon, and mend the sky.
 
 Everything in this build is **original and self-contained**: all artwork is vector-drawn
-at runtime (no bitmap atlases), all music, ambience and sound effects are synthesised
-live with the Web Audio API (no audio files), and there are **zero runtime dependencies**.
+at runtime (no bitmap atlases), ambience and sound effects are synthesised live with the
+Web Audio API (no audio files), and there are **zero runtime dependencies**. The
+procedural music scheduler remains in the code but is intentionally disabled in this
+build; ambience and sound effects remain active.
 
 ---
 
