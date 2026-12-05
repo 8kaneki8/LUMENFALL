@@ -199,6 +199,7 @@ export class MenuScene {
   }
 
   _settingsRows() {
+    const self = this;
     return [
       this._numRow('Screen Shake', 'shake', 0.1),
       this._toggleRow('Flashes', 'flashes'),
@@ -208,7 +209,7 @@ export class MenuScene {
       this._toggleRow('Assist Mode', 'assistMode'),
       this._enumRow('Difficulty', 'difficulty', ['Story', 'Normal', 'Hard']),
       this._toggleRow('Aim Assist', 'aimAssist'),
-      { label: 'Dodge Window', get value() { return `${Math.round(this.save.settings.dodgeWindow * 100)}%`; }, onLeft: () => this._adjustDodgeWindow(-0.1), onRight: () => this._adjustDodgeWindow(0.1) },
+      { label: 'Dodge Window', get value() { return `${Math.round(self.save.settings.dodgeWindow * 100)}%`; }, onLeft: () => this._adjustDodgeWindow(-0.1), onRight: () => this._adjustDodgeWindow(0.1) },
       this._toggleRow('Reduced Flashes', 'reducedFlashes'),
       this._enumRow('Particle Quality', 'particleQuality', ['Off', 'Low', 'Full']),
       this._toggleRow('Show FPS', 'showFps'),
