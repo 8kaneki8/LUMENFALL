@@ -208,7 +208,7 @@ export class MenuScene {
       this._toggleRow('Assist Mode', 'assistMode'),
       this._enumRow('Difficulty', 'difficulty', ['Story', 'Normal', 'Hard']),
       this._toggleRow('Aim Assist', 'aimAssist'),
-      this._numRow('Dodge Window', 'dodgeWindow', 0.1),
+      { label: 'Dodge Window', get value() { return `${Math.round(this.save.settings.dodgeWindow * 100)}%`; }, onLeft: () => this._adjustDodgeWindow(-0.1), onRight: () => this._adjustDodgeWindow(0.1) },
       this._toggleRow('Reduced Flashes', 'reducedFlashes'),
       this._enumRow('Particle Quality', 'particleQuality', ['Off', 'Low', 'Full']),
       this._toggleRow('Show FPS', 'showFps'),
@@ -306,6 +306,12 @@ export class MenuScene {
       onLeft() { self._cycle(key, -1, options.length); },
       onRight() { self._cycle(key, 1, options.length); },
     };
+  }
+
+  _adjustDodgeWindow(d) {
+    const v = clamp(Math.round((this.save.settings.dodgeWindow + d) * 10) / 10, 0.5, 1.5);
+    this.save.setSetting('dodgeWindow', v);
+    this.audio.playSfx('ui_move', { vol: 0.35, throttle: 45 });
   }
 
   _nudge(key, d) {
