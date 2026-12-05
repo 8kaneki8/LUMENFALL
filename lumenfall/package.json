@@ -1,0 +1,11 @@
+{
+  "name": "lumenfall",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "LUMENFALL - Echoes of Aurelia. A cinematic 2D light-management action platformer.",
+  "scripts": {
+    "serve": "python -m http.server 8177 --directory .",
+    "test": "node tests/run-tests.mjs"
+  }
+}

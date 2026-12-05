@@ -1,0 +1,313 @@
+# LUMENFALL — Technical Documentation
+
+How the game is built, how the pieces talk to each other, and how to extend it.
+
+---
+
+## 1. Overview & constraints
+
+- **Stack:** vanilla ES modules + HTML5 Canvas 2D. **No dependencies, no build step.**
+- **Virtual resolution:** 640×360 (16:9), scaled to the window with crisp half-step
+  integer scaling and a device-pixel-ratio cap of 2.
+- **Tile size:** 20 px. Levels are authored in a 20-px tile grid.
+- **Original assets by construction:** all visuals are vector-drawn at runtime
+  (`render/art.js`, `render/parallax.js`); all audio is synthesised with Web Audio
+  (`core/audio.js`). Nothing is loaded from disk at runtime.
+
+All numbers that matter to *feel* live in small data tables next to the system that
+owns them (`PLAYER`, `ENEMY_KINDS`, `BOSSES`, `PRESETS`, `BIOMES`, `THEMES`, level
+`ops`) rather than being scattered through logic.
+
+---
+
+## 2. Module architecture
+
+```
+main.js ── owns canvas, loop, scene manager, boot, and the `game` service object
+   │
+   ├── core/      engine-agnostic services (no game knowledge)
+   │     util.js  math, easing, RNG, colour, timing
+   │     input.js keyboard+gamepad, edges, buffering, rebinding
+   │     camera.js follow/bounds/zoom/trauma-shake/transitions
+   │     particles.js one pooled particle system
+   │     audio.js procedural synth + music scheduler
+   │     save.js  versioned profile + achievements + settings
+   │
+   ├── render/    presentation
+   │     art.js       vector sprite/fx drawing
+   │     parallax.js  biome data + layered backdrops + weather
+   │
+   ├── world/     data & simulation primitives
+   │     levels.js  stage data + ASCII compiler
+   │     tilemap.js grid + collision + hazards + crumble + render
+   │
+   ├── entities/  actors
+   │     player.js · enemies.js · bosses.js · projectiles.js
+   │
+   ├── ui/        shared interface toolkit (ui.js)
+   │
+   └── scenes/    screens composed from the above
+         play.js   the gameplay scene (also the "world" context for entities)
+         menu.js   every non-gameplay screen
+```
+
+**Separation of concerns:** gameplay logic (entities/world) never draws; presentation
+(render/ui) never mutates simulation; data (levels, tables) is declarative. Entities
+receive a single `world` context object (provided by `PlayScene`) and call well-defined
+hooks on it (`damageEnemy`, `hurtPlayer`, `isInDark`, `particles`, `audio`, `cam`, …)
+instead of reaching into one another.
+
+The `game` service object (`main.js`) is the only bridge the scenes need:
+`ctx · canvas · input · audio · save · settings · levels · abilityInfo(id) ·
+achievementInfo(id) · go(scene, params)`.
+
+---
+
+## 3. The game loop & scene model
+
+`main.js` runs a single `requestAnimationFrame` loop with a clamped step
+(`MAX_DT = 1/20`) so tab-switches and long frames cannot tunnel physics:
+
+```
+frame(now):
+  dt = min((now - last)/1000, MAX_DT)
+  input.beginFrame()          // one snapshot per frame
+  current.update(dt)
+  wipe.update(dt); save.update(dt)   // transition + coalesced autosave
+  render(); requestAnimationFrame(frame)
+```
+
+`render()` sets a single uniform transform (`setTransform(view.k, …)`) so all drawing
+happens in the 640×360 virtual space.
+
+**Scenes** implement `enter(params)`, `update(dt)`, `draw(ctx)` and optionally `exit()`
+and `prewarm()`. Scene changes go through `go(name, params)`, which plays a full-screen
+wipe, tears down the outgoing scene *while the screen is covered*, then enters the new
+scene — guaranteeing no half-updated frame is ever visible.
+
+`PlayScene` doubles as the **world context** for entities; `MenuScene` is a small router
+over every menu screen (`main`, `map`, `settings`, `audio`, `controls`, `achievements`,
+`credits`, `intro`, `victory`).
+
+---
+
+## 4. Input: the frame contract
+
+`core/input.js` merges keyboard and gamepad into **13 logical actions**
+(`LEFT, RIGHT, UP, DOWN, JUMP, ATTACK, DASH, SPECIAL, INTERACT, PAUSE, CONFIRM, CANCEL,
+MAP`) and never hard-codes a physical key outside `DEFAULT_BINDINGS`.
+
+- **One snapshot per frame.** `beginFrame()` swaps `cur`/`prev` and recomputes `cur`
+  from raw device state. Edge queries (`justPressed` / `justReleased`) are valid until
+  the next `beginFrame()`.
+- **Buffering.** Presses are timestamped (`BUFFER_MS = 150`); `consume(action)` returns
+  `true` exactly once for a recent press, so the same jump can never fire twice.
+- **Discrete navigation.** `nav()` returns `{x,y}` steps with a short
+  delay-then-repeat curve for analogue sticks, so menus feel native on a controller.
+- **Rebinding.** `beginCapture(action, cb)` suspends the page key handler and captures
+  the next key; bindings serialise with `serialise()` / apply with `applyBindings()`.
+
+In the headless tests, input is driven by mutating its `keysDown` set, which exercises
+the exact same `beginFrame()` path the browser uses.
+
+---
+
+## 5. Save system (schema v3)
+
+`core/save.js` persists one profile to `localStorage` under `lumenfall.profile`.
+
+```
+{ version, createdAt,
+  settings: { master, music, sfx, ambient, shake, flashes, damageNumbers,
+              fullscreen, scanlines, bloomQuality, showFps, assistMode, bindings },
+  progress: { clearedStages[], unlockedStages, abilities[], motes, bestTime{},
+              bestScore{}, deaths, playTimeMs, secretsFound{}, checkpoint, lastStageIndex },
+  achievements: { id: msEarned },
+  stats: { dashKills, boltKills, enemiesSlain, damageTaken, totalJumps, bossKills{} },
+  seen: { intro, credits, tutorial{} } }
+```
+
+Design guarantees:
+- **Versioned + defensive.** `mergeDefaults(base, patch)` keeps the base shape as the
+  contract, applies the saved patch, and **preserves unknown keys** for forward
+  compatibility. A corrupted or partial profile can never brick the game (the tests
+  assert this with a deliberately malformed blob).
+- **Integrity pass on load.** The ability list is sanitised to known ids and always
+  includes `bolt`.
+- **Coalesced writes.** `queueSave()` marks dirty; `update(dt)` flushes at most a couple
+  of times per second. `save(immediate=true)` writes synchronously for milestones.
+- **Testability.** `new SaveManager({ storage: 'memory' })` swaps the storage backend,
+  so the whole profile/progression logic is unit-tested without a DOM.
+
+---
+
+## 6. Level data format
+
+A level is a declarative record. `ops` is an ordered list of drawing commands; later ops
+overwrite earlier ones. `buildLevel` renders them into an ASCII grid plus a structured
+object layer.
+
+```js
+{
+  id, index, name, subtitle, biome, width, height, floorTop,
+  parMs, targetMotes, ability, bossId?, secrets, hint,
+  ops: [ /* see table */ ],
+  objects: { platforms[], saws[], updrafts[], windZones[], darkZones[], gates[] },
+}
+```
+
+### Op vocabulary (`applyOp`)
+
+| op | fields | effect |
+|----|--------|--------|
+| `floor` | `x,w,top,ch` | fill ground from `top` down to the floor row |
+| `ceil` | `x,w,y,depth,ch` | ceiling slab |
+| `box` | `x,y,w,h,ch` | solid rectangle |
+| `plat` | `x,y,w` | one-way `=` platform |
+| `crumble` | `x,y,w,h` | crumbling `:` blocks |
+| `spikes` | `x,y,w,dir` | floor `^` / ceiling `v` spikes |
+| `water` | `x,y,w,h` | water `~` |
+| `clear` / `clearCol` | region | carve empty space |
+| `spawn` | `x,y,ch` | player/enemy/prop spawn glyph |
+| `motes` | `x,y,w,step,count,arc` | row or sine-arc of Motes |
+| `bloom`,`checkpoint`,`cache`,`orb`,`portal`,`boss`,`heal`,`updraft` | `x,y` | place a single entity glyph |
+| `line` | `x1,y1,x2,y2,ch` | Bresenham terrain |
+| `stair` | `x,y,steps,dir,ch` | staircase |
+| `enemy` | `x,y,ch` | place an enemy |
+| `darkzones` | `x,y,w,h` | metadata region (no grid draw) |
+
+Convenience shorthands (`F`, `BOX`, `PLAT`, `CLEAR`, `SPK`, `E`) keep op lists readable.
+The compiler throws on an unknown op, so typos fail loudly in tests rather than silently
+producing a hole in the world.
+
+### Grid glyphs (`world/tilemap.js`)
+
+`SPAWN_LETTERS = @ * o C P c A B ! R`
+`@ `player · `*` glowbloom · `o` mote · `C` checkpoint · `P` portal · `c` cache ·
+`A` ability orb · `B` boss trigger · `!` heal · `R` updraft.
+`ENEMY_LETTERS = { 1: cinderling, 2: hound, 3: moth, 4: stalker, 5: eel, 6: wraith }`.
+
+`TileMap` exposes `isSolid / isPlatform / isHazard / isWater / isCrumble`,
+`charAt / info`, `solidAtPx`, `surfaceY`, and a swept `moveAndCollide(ent, dx, dy)`
+that resolves X then Y (the standard, most predictable order for platformers). Crumbling
+blocks are armed by contact (`touchCrumble`) and break after a delay during `update`.
+Spawn/glyph characters are stripped from the collision grid the moment the map is built.
+
+---
+
+## 7. Game feel systems (where to find them)
+
+| System | Location |
+|--------|----------|
+| Input buffering / coyote time | `input.js` (`consume`), `player.js` (jump logic) |
+| Variable jump height | `player.js` (jump-cut when the button releases early) |
+| Hit-stop | `PlayScene.hitStop` (slows the gameplay clock, not raw dt) |
+| Screen shake / kicks / flashes | `camera.js` (trauma² sampling at two frequencies) |
+| Camera follow + dead-zone look-ahead | `camera.js` (`follow`, `_clamp`, zoom) |
+| Squash & stretch / anticipation | `player.js` animation state machine + `art.js` |
+| Particles | `particles.js` (pooled, preset-authored, zero per-frame allocation) |
+
+---
+
+## 8. Audio architecture
+
+`core/audio.js` builds a graph `source → {sfx|music|amb} bus → masterGain → compressor
+→ destination`. Music is a **16th-note look-ahead scheduler**: themes are data (root,
+scale, chord progression, tempo, swing, layer mix, filter), and layers are gated by an
+`intensity` value (0 = calm → 1 = combat) that gameplay drives, giving adaptive music
+from a single data table. Everything degrades gracefully: if the context is missing or
+unavailable, all calls no-op; the context auto-suspends when the tab is hidden and
+resumes on interaction.
+
+---
+
+## 9. Testing & QA
+
+`tests/run-tests.mjs` runs the **real** game code headlessly in Node by stubbing the
+canvas 2D context with a `Proxy` (any un-stubbed drawing call is a no-op), so no browser
+or test framework is needed.
+
+```bash
+npm test        # node tests/run-tests.mjs — exits non-zero on any failure
+```
+
+The suite (227 assertions) covers, and currently passes, every one of these areas:
+
+- **util** — clamp/lerp/approach/damp/wrap, `formatTime`/`padNum`, easing endpoints,
+  seeded RNG determinism + range.
+- **save** — defaults, ability unlocking, stage gating, `mergeDefaults` contracts,
+  achievement grants (first_light/flawless/swift/seeker), best-time recording,
+  checkpoints/Continue, and **corrupted-profile recovery**.
+- **input** — rebinding semantics, edge detection, one-shot buffering, `nav()` steps,
+  serialise/apply round-trip, human-readable key labels.
+- **levels** — every stage parses, dimensions match, player spawn exists, ≥1 checkpoint,
+  enemies carry patrol data, boss stages have triggers and other stages have portals.
+- **tilemap** — solid/empty/hazard semantics, spawn-letter stripping, crumble arm →
+  break → reset.
+- **camera** — snap centering, follow + bounds clamping, trauma clamp and decay,
+  world↔screen mapping.
+- **particles** — emit → live → expiry → clear lifecycle and safe drawing.
+- **ui/NavList** — move, disabled-row skipping, wrap, confirm/cancel, focus reset.
+- **entities** — boss table/mapping, boss spawn with hp+name, projectile spawn/update/
+  clear.
+- **render** — every biome constructs a backdrop and updates without throwing.
+- **PlayScene** — intro→play, movement, jump, attack, pause/resume, death/respawn,
+  victory→next stage, **all five stages simulated 240 frames each**, and every boss
+  encounter triggered.
+- **MenuScene** — every screen renders; map focus changes the biome; New Game runs the
+  cinematic and launches stage 0; audio sliders persist.
+- **main** — the real entry point boots under a DOM stub: the whole module graph wires
+  up, `window.LUMENFALL` is published, both scenes construct, and `boot()` completes
+  without a fatal error.
+
+Performance targets verified by construction/observation: fixed virtual resolution
+(constant fill cost), pooled particles and projectiles (no steady-state GC), repeating
+procedural parallax strips (constant draw cost regardless of level length), and a capped
+per-frame step.
+
+---
+
+## 10. Extending the game
+
+### Add a stage
+1. Append a definition to `LEVELS` in `src/world/levels.js` (copy an existing one).
+2. Author its `ops` using the vocabulary above; set `biome`, `parMs`, `ability`,
+   `secrets`, `hint`, and optionally `bossId`.
+3. That's it — the map screen, progression gating and `STAGE_COUNT` derive from
+   `LEVELS`. Run `npm test`: the level-parsing and 240-frame simulation tests will pick
+   it up automatically.
+
+### Add an enemy
+Add an entry to `ENEMY_KINDS` in `src/entities/enemies.js` (behaviour flags:
+`aerial`, `water`, `hop`, `ranged`, speeds, ranges) and a glyph in `ENEMY_LETTERS`
+(`tilemap.js`). Reuse the shared AI skeleton; override in `Enemy._behave` only if needed.
+
+### Add a boss
+Add an entry to `BOSSES` (`bosses.js`) and map a biome to it in `BOSS_FOR_STAGE`. Phase
+logic lives in the boss update; the HUD bar, intro sequence and results accounting are
+already wired.
+
+### Add an achievement
+Append to `ACHIEVEMENTS` (`save.js`) and grant it from `SaveManager.completeStage` /
+`recordCombat` (or a new predicate). The achievements screen and the hidden meta
+achievement (`ascendant`) consume the list automatically.
+
+---
+
+## 11. Documented design decisions
+
+- **No dependencies / no build step.** Prioritises portability and auditability over
+  tooling convenience; the whole game is readable source that runs from a static server.
+- **Fully procedural art & audio.** Eliminates asset licensing risk and keeps the repo
+  tiny; the trade-off is CPU cost, mitigated by pre-generating parallax strips and
+  pooling runtime objects.
+- **ASCII grid compiled from op lists.** Combines the editability of text maps with the
+  expressiveness of parameterised builders; unknown ops throw so authoring mistakes fail
+  fast.
+- **Single virtual resolution.** Guarantees identical gameplay tuning across displays;
+  integer-friendly scaling keeps pixels crisp.
+- **`PlayScene` as the world context.** Keeps a single owned simulation state and avoids
+  a global singleton; entities depend on an explicit, mockable interface — which is also
+  what makes the headless tests possible.
+- **Versioned, defensive saves.** Treats on-disk data as untrusted input; a schema bump
+  never wipes a player's settings or progress.

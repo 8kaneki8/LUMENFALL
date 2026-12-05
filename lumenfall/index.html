@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>LUMENFALL — Echoes of Aurelia</title>
+<meta name="description" content="LUMENFALL: a cinematic 2D light-management action platformer. Carry the last Ember through the ruins of Aurelia." />
+<meta name="theme-color" content="#05060c" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><radialGradient id='g'><stop offset='0' stop-color='%23ffe9a8'/><stop offset='1' stop-color='%23ff8a3d'/></radialGradient><circle cx='16' cy='16' r='12' fill='url(%23g)'/></svg>" />
+<style>
+  :root {
+    --ink: #05060c;
+    --ember: #ffb347;
+    --lumen: #9ff3ff;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--ink);
+    color: #cfd6ea;
+    font-family: "Segoe UI", Inter, system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    user-select: none; -webkit-user-select: none;
+    touch-action: none; overscroll-behavior: none;
+  }
+  #stage { position: fixed; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; overflow: hidden; display: grid; place-items: center; }
+  canvas#view {
+    display: block;
+    image-rendering: auto;
+    background: #05060c;
+    box-shadow: 0 0 0 1px rgba(159,243,255,.08), 0 24px 80px -20px rgba(0,0,0,.9);
+    outline: none;
+  }
+  /* ------------------------------------------------ boot / loading screen */
+  #boot {
+    position: fixed; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; z-index: 40;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 22px;
+    background: radial-gradient(120% 90% at 50% 108%, #17203c 0%, #0a1020 42%, #05060c 100%);
+    transition: opacity .7s ease, visibility .7s ease;
+  }
+  #boot.gone { opacity: 0; visibility: hidden; pointer-events: none; }
+  .brand { text-align: center; }
+  .brand h1 {
+    font-size: clamp(34px, 7.4vw, 78px);
+    letter-spacing: .34em; font-weight: 300; text-indent: .34em;
+    background: linear-gradient(180deg, #fff6dd 0%, var(--ember) 62%, #c05a1d 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 0 26px rgba(255,150,60,.42));
+    animation: brandIn 1.5s cubic-bezier(.2,.7,.2,1) both;
+  }
+  .brand p {
+    margin-top: 10px; font-size: clamp(10px, 1.5vw, 13px);
+    letter-spacing: .48em; text-transform: uppercase; color: #7f8bab;
+    animation: brandIn 1.5s .18s cubic-bezier(.2,.7,.2,1) both;
+  }
+  @keyframes brandIn { from { opacity: 0; transform: translateY(16px); filter: blur(9px); } }
+  .bar { width: min(320px, 62vw); height: 2px; background: rgba(159,243,255,.13); overflow: hidden; border-radius: 2px; }
+  .bar i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, var(--lumen), var(--ember)); transition: width .25s ease; box-shadow: 0 0 12px var(--ember); }
+  #bootStatus { font-size: 11px; letter-spacing: .24em; text-transform: uppercase; color: #5d6889; min-height: 14px; }
+  #bootStart {
+    margin-top: 4px; padding: 11px 30px; border: 1px solid rgba(255,179,71,.45); border-radius: 999px;
+    background: rgba(255,179,71,.08); color: #ffd79a; letter-spacing: .26em;
+    font-size: 12px; text-transform: uppercase; cursor: pointer; opacity: 0;
+    transition: opacity .5s ease, background .25s ease, transform .25s ease;
+  }
+  #bootStart.show { opacity: 1; }
+  #bootStart:hover { background: rgba(255,179,71,.2); transform: translateY(-1px); }
+  #bootStart:focus-visible { outline: 2px solid var(--lumen); outline-offset: 3px; }
+  .hint { position: fixed; bottom: 14px; width: 100%; text-align: center; font-size: 10.5px; letter-spacing: .2em; color: #3d4661; text-transform: uppercase; }
+  .fatal {
+    max-width: 640px; padding: 20px; border: 1px solid #6b2b2b; border-radius: 10px;
+    background: rgba(40,12,12,.75); color: #ffb3b3; font-family: ui-monospace, Consolas, monospace;
+    font-size: 12px; line-height: 1.6; white-space: pre-wrap; text-align: left;
+  }
+</style>
+</head>
+<body>
+  <div id="stage"><canvas id="view" tabindex="0" aria-label="LUMENFALL game canvas"></canvas></div>
+
+  <div id="boot">
+    <div class="brand">
+      <h1>LUMENFALL</h1>
+      <p>Echoes of Aurelia</p>
+    </div>
+    <div class="bar"><i id="bootBar"></i></div>
+    <div id="bootStatus">Waking the Ember…</div>
+    <button id="bootStart" type="button">Ignite</button>
+    <div class="hint">Best played with sound · Keyboard or Gamepad</div>
+  </div>
+
+  <script>
+    // Surface hard failures instead of a black screen.
+    window.addEventListener('error', (e) => {
+      const boot = document.getElementById('boot');
+      if (!boot || boot.classList.contains('gone')) return;
+      boot.innerHTML = '<div class="fatal">LUMENFALL could not start.\n\n' +
+        String(e.message || e.error || 'Unknown error') + '\n' +
+        String((e.filename || '') + ':' + (e.lineno || '')) + '</div>';
+    });
+  </script>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
