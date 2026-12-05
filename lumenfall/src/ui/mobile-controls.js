@@ -48,6 +48,10 @@ export class MobileControls {
       #lf-touch-controls .lf-btn[data-id="dash"]{grid-column:1;grid-row:2}
       #lf-touch-controls .lf-btn[data-id="doubleJump"]{grid-column:3;grid-row:2}
       #lf-touch-controls .lf-btn[data-id="interact"]{grid-column:1;grid-row:1}
+      #lf-touch-controls .lf-menu-actions{position:absolute;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 20px);transform:translateX(-50%);display:none;grid-template-columns:repeat(4,clamp(48px,10vw,64px));gap:12px;pointer-events:none}
+      #lf-touch-controls.lf-menu-mode .lf-menu-actions{display:grid}
+      #lf-touch-controls.lf-menu-mode .lf-joy,#lf-touch-controls.lf-menu-mode .lf-actions{display:none}
+      #lf-touch-controls .lf-menu-actions .lf-btn{width:100%;height:clamp(48px,10vw,64px);font-size:20px}
       #lf-touch-controls .lf-custom-hint{position:absolute;left:50%;top:calc(env(safe-area-inset-top,0px) + 12px);transform:translateX(-50%);padding:6px 10px;border:1px solid rgba(159,243,255,.28);border-radius:20px;background:rgba(5,9,20,.8);color:#bceef5;font:10px system-ui;letter-spacing:.08em;white-space:nowrap}
       @media (orientation:portrait){#lf-touch-controls .lf-joy{width:112px;height:112px}#lf-touch-controls .lf-actions{grid-template-columns:repeat(3,52px);grid-template-rows:repeat(2,52px);gap:6px}}
     `;
@@ -64,6 +68,12 @@ export class MobileControls {
         <button class="lf-btn" data-id="attack" data-action="ATTACK" aria-label="Attack">✦</button>
         <button class="lf-btn" data-id="dash" data-action="DASH" aria-label="Dash">➤</button>
         <button class="lf-btn" data-id="doubleJump" data-action="JUMP" aria-label="Double jump">✧</button>
+      </div>
+      <div class="lf-menu-actions" aria-label="Menu navigation">
+        <button class="lf-btn" data-id="menu-up" data-action="UP" aria-label="Menu up">↑</button>
+        <button class="lf-btn" data-id="menu-down" data-action="DOWN" aria-label="Menu down">↓</button>
+        <button class="lf-btn" data-id="menu-cancel" data-action="CANCEL" aria-label="Back">↶</button>
+        <button class="lf-btn" data-id="menu-confirm" data-action="CONFIRM" aria-label="Select">✓</button>
       </div>`;
     document.body.appendChild(root);
     this.root = root;
@@ -199,11 +209,13 @@ export class MobileControls {
     const touchDevice = (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
       (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
     const controllerHides = s.hideTouchWithGamepad !== false && this.input.padConnected;
-    const visible = touchDevice && s.mobileControls !== false && sceneName === 'play' &&
-      scene?.state === 'play' && !controllerHides;
+    const inGame = sceneName === 'play' && scene?.state === 'play';
+    const inMenu = sceneName === 'menu' && scene?.screen !== 'intro' && scene?.screen !== 'credits';
+    const visible = touchDevice && s.mobileControls !== false && (inGame || inMenu) && !controllerHides;
     this.root.classList.toggle('lf-hidden', !visible);
     this.visible = visible;
     this.root.classList.toggle('lf-customizing', !!s.mobileCustomize);
+    this.root.classList.toggle('lf-menu-mode', inMenu);
     let hint = this.root.querySelector('.lf-custom-hint');
     if (s.mobileCustomize && visible && !hint) {
       hint = document.createElement('div');
