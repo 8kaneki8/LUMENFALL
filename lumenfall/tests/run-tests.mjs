@@ -486,6 +486,19 @@ gameA.input.beginFrame(); play.update(1 / 60);
 release(gameA.input, 'Enter');
 eq(play.state, 'play', 'resuming from the pause menu works');
 
+// Falling below the level bounds must enter the normal recovery flow,
+// then return the player to a visible checkpoint instead of leaving them
+// permanently below the screen.
+play.player.y = play.map.pxH + 100;
+gameA.input.beginFrame();
+play.update(1 / 60);
+eq(play.state, 'dead', 'falling below the world triggers recovery');
+for (let i = 0; i < 125; i++) { gameA.input.beginFrame(); play.update(1 / 60); }
+eq(play.state, 'play', 'void fall respawns back into gameplay');
+const recoveredScreen = play.cam.worldToScreen(play.player.x, play.player.y);
+ok(recoveredScreen.y - play.player.h / 2 >= -1 && recoveredScreen.y + play.player.h / 2 <= 361,
+  'void-fall respawn places the player inside the viewport');
+
 // Death + respawn.
 const hpBefore = play.player.maxHp;
 play.onPlayerDeath();
