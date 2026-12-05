@@ -432,7 +432,7 @@ export const LEVELS = [
       E(128, 17, '1'),
       { o: 'bloom', x: 122, y: 17 },
       { o: 'heal', x: 132, y: 17 },
-      { o: 'orb', x: 126, y: 14 },
+      { o: 'orb', x: 34, y: 15 },
       { o: 'portal', x: 134, y: 17 },
     ],
   },
@@ -522,7 +522,7 @@ export const LEVELS = [
       F(132, 12, 22),
       BOX(132, 5, 12, 2),
       { o: 'boss', x: 140, y: 21 },
-      { o: 'orb', x: 134, y: 19 },
+      { o: 'orb', x: 52, y: 12 },
     ],
     objects: {
       saws: [
