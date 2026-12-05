@@ -91,6 +91,27 @@ function makeGame(save) {
 const press = (input, code) => input.keysDown.add(code);
 const release = (input, code) => input.keysDown.delete(code);
 
+/* =========================================================== touch input tests */
+G('input · mobile touch actions');
+const touchInput = new Input();
+touchInput.setTouchAction('ATTACK', 11, true);
+touchInput.beginFrame();
+ok(touchInput.isDown('ATTACK'), 'touch action is held');
+ok(touchInput.justPressed('ATTACK'), 'touch action creates a press edge');
+touchInput.setTouchAction('ATTACK', 12, true);
+touchInput.setTouchAction('ATTACK', 11, false);
+touchInput.beginFrame();
+ok(touchInput.isDown('ATTACK'), 'one pointer release does not cancel another held pointer');
+touchInput.setTouchAction('ATTACK', 12, false);
+touchInput.beginFrame();
+ok(!touchInput.isDown('ATTACK'), 'action releases after final pointer lifts');
+touchInput.setTouchAxis(0.65, -0.4);
+near(touchInput.axisX(), 0.65, 1e-9, 'joystick x axis is exposed to gameplay');
+near(touchInput.axisY(), -0.4, 1e-9, 'joystick y axis is exposed to gameplay');
+touchInput.releaseAll();
+near(touchInput.axisX(), 0, 1e-9, 'releaseAll clears joystick axis');
+ok(!touchInput.isDown('ATTACK'), 'releaseAll clears held touch actions');
+
 /* =========================================================== util tests */
 G('util · math & helpers');
 near(clamp(5, 0, 3), 3, 1e-9, 'clamp upper');

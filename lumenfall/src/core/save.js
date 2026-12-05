@@ -50,6 +50,14 @@ export const DEFAULT_SETTINGS = {
   dodgeWindow: 1,       // 0.5..1.5 multiplier
   reducedFlashes: false,
   bindings: null,       // BaseInput bindings snapshot, null = defaults
+  mobileControls: true,
+  mobileButtonSize: 1,
+  mobileOpacity: 0.76,
+  joystickSensitivity: 1,
+  mobileLeftHanded: false,
+  mobileCustomize: false,
+  hideTouchWithGamepad: true,
+  mobileLayout: {},
 };
 
 export function makeDefaultProfile() {

@@ -127,8 +127,9 @@ export class MenuScene {
     switch (this.screen) {
       case 'main': n.x = 176; n.w = 288; n.y = 132; n.rowH = 24; n.gap = 4; break;
       case 'map': n.x = 96; n.w = 288; n.y = 104; n.rowH = 24; n.gap = 4; break;
-      case 'settings': n.x = 150; n.w = 340; n.y = 86; n.rowH = 20; n.gap = 2; break;
+      case 'settings': n.x = 150; n.w = 340; n.y = 76; n.rowH = 16; n.gap = 1; break;
       case 'audio': n.x = 150; n.w = 340; n.y = 140; n.rowH = 24; n.gap = 4; break;
+      case 'mobile': n.x = 116; n.w = 408; n.y = 64; n.rowH = 21; n.gap = 2; break;
       case 'controls': n.x = 130; n.w = 380; n.y = 56; n.rowH = 18; n.gap = 1; break;
       case 'achievements': n.x = 96; n.w = 300; n.y = 96; n.rowH = 20; n.gap = 2; break;
       case 'victory': n.x = 200; n.w = 240; n.y = 226; n.rowH = 24; n.gap = 3; break;
@@ -143,6 +144,7 @@ export class MenuScene {
       case 'map': rows = this._mapRows(); break;
       case 'settings': rows = this._settingsRows(); break;
       case 'audio': rows = this._audioRows(); break;
+      case 'mobile': rows = this._mobileRows(); break;
       case 'controls': rows = this._controlsRows(); break;
       case 'achievements': rows = this._achievementRows(); break;
       case 'victory': rows = this._victoryRows(); break;
@@ -212,10 +214,24 @@ export class MenuScene {
       { label: 'Dodge Window', get value() { return `${Math.round(self.save.settings.dodgeWindow * 100)}%`; }, onLeft: () => this._adjustDodgeWindow(-0.1), onRight: () => this._adjustDodgeWindow(0.1) },
       this._toggleRow('Reduced Flashes', 'reducedFlashes'),
       this._toggleRow('Show FPS', 'showFps'),
+      { label: 'Mobile Controls  ▸', onConfirm: () => this._goto('mobile') },
       { label: 'Fullscreen', value: '⤢', onConfirm: () => this._toggleFullscreen() },
       { label: 'Audio Settings  ▸', onConfirm: () => this._goto('audio') },
       { label: 'Controls  ▸', onConfirm: () => this._goto('controls') },
       this._backRow('main'),
+    ];
+  }
+
+  _mobileRows() {
+    return [
+      this._toggleRow('Enable Touch Controls', 'mobileControls'),
+      this._enumRow('Button Size', 'mobileButtonSize', ['Small', 'Medium', 'Large']),
+      this._numRow('Button Opacity', 'mobileOpacity', 0.05),
+      this._numRow('Joystick Sensitivity', 'joystickSensitivity', 0.1),
+      this._toggleRow('Left-handed Layout', 'mobileLeftHanded'),
+      this._toggleRow('Customize Button Positions', 'mobileCustomize'),
+      this._toggleRow('Hide When Gamepad Connected', 'hideTouchWithGamepad'),
+      this._backRow('settings'),
     ];
   }
 
@@ -431,7 +447,8 @@ export class MenuScene {
       this.audio.playSfx('ui_back', { vol: 0.55 });
       if (this.screen === 'main') { /* no-op root */ }
       else if (this.screen === 'settings' || this.screen === 'audio') this._goto('main');
-      else if (this.screen === 'controls') { this._persistBindings(); this._goto('settings'); }
+      else if (this.screen === 'mobile') this._goto('settings');
+      else if (this.screen === 'controls' || this.screen === 'mobile') { this._persistBindings(); this._goto('settings'); }
       else this._goto('main');
     }
   }
@@ -503,6 +520,7 @@ export class MenuScene {
       case 'map': this._drawMap(ctx); break;
       case 'settings': this._drawStandard(ctx, 'SETTINGS', 'Gameplay, display and accessibility'); break;
       case 'audio': this._drawStandard(ctx, 'AUDIO', 'Balance the mix'); this._drawAudioGuides(ctx); break;
+      case 'mobile': this._drawStandard(ctx, 'MOBILE CONTROLS', 'Touch layout · responsiveness · accessibility'); break;
       case 'controls': this._drawControls(ctx); break;
       case 'achievements': this._drawAchievements(ctx); break;
       case 'credits': this._drawCredits(ctx); break;

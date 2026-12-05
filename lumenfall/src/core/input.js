@@ -85,6 +85,8 @@ export class Input {
 
     this.keysDown = new Set();
     this.mouseButtons = new Set();
+    this.touchActions = new Map();
+    this.touchAxis = { x: 0, y: 0 };
     this.actions = new Map();      // logical held state
     this.pressedAt = new Map();    // action -> perf time of most recent press
     this.releasedAt = new Map();
@@ -112,6 +114,7 @@ export class Input {
     this._onKeyUp = (e) => this._keyUp(e);
     this._onBlur = () => this.releaseAll();
     this._onPointerDown = (e) => {
+      if (e.pointerType === 'touch') return;
       const code = `Mouse${e.button}`;
       if (this.captureAction) {
         e.preventDefault();
@@ -125,6 +128,7 @@ export class Input {
       this._press('ATTACK');
     };
     this._onPointerUp = (e) => {
+      if (e.pointerType === 'touch') return;
       this.mouseButtons.delete(e.button);
       const mouseAttackHeld = (this.bindings.ATTACK || []).some((code) =>
         code.startsWith('Mouse') && this.mouseButtons.has(Number(code.slice(5))));
@@ -247,8 +251,29 @@ export class Input {
     this.actions.set(action, false);
     this.releasedAt.set(action, performance.now());
   }
+  setTouchAction(action, pointerId, down) {
+    if (!ACTIONS.includes(action)) return;
+    let ids = this.touchActions.get(action);
+    if (!ids) { ids = new Set(); this.touchActions.set(action, ids); }
+    if (down) {
+      const wasDown = ids.size > 0;
+      ids.add(pointerId);
+      if (!wasDown) this._press(action);
+    } else {
+      ids.delete(pointerId);
+      if (!ids.size) { this.touchActions.delete(action); this._release(action); }
+    }
+  }
+
+  setTouchAxis(x = 0, y = 0) {
+    this.touchAxis.x = clamp(x, -1, 1);
+    this.touchAxis.y = clamp(y, -1, 1);
+  }
+
   releaseAll() {
     for (const a of ACTIONS) this.actions.set(a, false);
+    this.touchActions.clear();
+    this.touchAxis.x = this.touchAxis.y = 0;
     this.keysDown.clear();
     this.mouseButtons.clear();
     this.padDown.clear();
@@ -267,6 +292,7 @@ export class Input {
 
   _rawDown(action) {
     if (this.actions.get(action)) return true;
+    if (this.touchActions.get(action)?.size) return true;
     const b = this.bindings[action];
     if (b) for (const c of b) {
       if (c.startsWith('Mouse') && this.mouseButtons.has(Number(c.slice(5)))) return true;
@@ -314,6 +340,7 @@ export class Input {
     let v = 0;
     if (this.isDown('LEFT')) v -= 1;
     if (this.isDown('RIGHT')) v += 1;
+    if (v === 0 && this.touchAxis.x) v = this.touchAxis.x;
     if (v === 0 && this.padStick.x) v = clamp(this.padStick.x * 1.5, -1, 1);
     return clamp(v, -1, 1);
   }
@@ -321,6 +348,7 @@ export class Input {
     let v = 0;
     if (this.isDown('UP')) v -= 1;
     if (this.isDown('DOWN')) v += 1;
+    if (v === 0 && this.touchAxis.y) v = this.touchAxis.y;
     if (v === 0 && this.padStick.y) v = clamp(this.padStick.y * 1.5, -1, 1);
     return clamp(v, -1, 1);
   }
