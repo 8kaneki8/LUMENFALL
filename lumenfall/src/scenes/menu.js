@@ -127,7 +127,7 @@ export class MenuScene {
     switch (this.screen) {
       case 'main': n.x = 176; n.w = 288; n.y = 132; n.rowH = 24; n.gap = 4; break;
       case 'map': n.x = 96; n.w = 288; n.y = 104; n.rowH = 24; n.gap = 4; break;
-      case 'settings': n.x = 150; n.w = 340; n.y = 86; n.rowH = 20; n.gap = 2; break;
+      case 'settings': n.x = 150; n.w = 340; n.y = 76; n.rowH = 16; n.gap = 1; break;
       case 'audio': n.x = 150; n.w = 340; n.y = 140; n.rowH = 24; n.gap = 4; break;
       case 'mobile': n.x = 116; n.w = 408; n.y = 64; n.rowH = 21; n.gap = 2; break;
       case 'controls': n.x = 130; n.w = 380; n.y = 56; n.rowH = 18; n.gap = 1; break;
