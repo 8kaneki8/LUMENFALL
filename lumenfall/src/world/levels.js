@@ -194,7 +194,7 @@ export const LEVELS = [
     targetMotes: 46,
     ability: 'dash',
     secrets: 3,
-    hint: 'Move with A / D · Jump with SPACE · Cast with J',
+    hint: 'Move with A / D · Jump with SPACE · Attack with LEFT CLICK',
     ops: [
       F(0, 128, 16),
 
