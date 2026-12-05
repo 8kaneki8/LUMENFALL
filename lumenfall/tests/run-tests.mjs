@@ -14,6 +14,7 @@ import { NavList, Wipe } from '../src/ui/ui.js';
 import { TileMap, TILE, isSpawnChar } from '../src/world/tilemap.js';
 import { LEVELS, parseLevel, getLevelById, STAGE_COUNT } from '../src/world/levels.js';
 import { Backdrop, getBiome, BIOMES } from '../src/render/parallax.js';
+import * as Art from '../src/render/art.js';
 import { BOSSES, BOSS_FOR_STAGE, spawnBossForStage } from '../src/entities/bosses.js';
 import { ProjectileSystem } from '../src/entities/projectiles.js';
 import { PlayScene } from '../src/scenes/play.js';
@@ -409,6 +410,7 @@ eq(proj.live, 0, 'projectile clear empties the system');
 
 /* ====================================================== biome backdrops */
 G('render · biomes & backdrops');
+noThrow(() => Art.drawAbilityChest(makeCtx(), { x: 40, y: 40, icon: 'dash', seed: 1 }, 0.5), 'ability chest renderer draws without runtime errors');
 for (const id of Object.keys(BIOMES)) {
   const biome = getBiome(id);
   ok(Array.isArray(biome.sky) && biome.sky.length >= 2, `${id} has a sky gradient`);
