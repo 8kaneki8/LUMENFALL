@@ -40,6 +40,9 @@ export const DEFAULT_BINDINGS = {
 
 export const HUMAN_KEY = (code) => {
   if (!code) return '—';
+  if (code === 'Mouse0') return 'Mouse Left';
+  if (code === 'Mouse1') return 'Mouse Right';
+  if (code === 'Mouse2') return 'Mouse Middle';
   if (code.startsWith('Key')) return code.slice(3);
   if (code.startsWith('Digit')) return code.slice(5);
   if (code.startsWith('Arrow')) return code.slice(5) + ' Arrow';
