@@ -223,6 +223,12 @@ for (const def of LEVELS) {
   else ok(!!parsed.portal, `${def.id} non-boss stage has an exit portal`);
 }
 
+// Regression: the authored first-stage spawn marker sits directly above the
+// floor; the player's centre must be aligned so the 24px body does not spawn
+// partially inside the solid tile below it.
+const firstStageSpawn = parseLevel(LEVELS[0]).spawns.player;
+near(firstStageSpawn.y, 16 * TILE - 12, 1e-9, 'first-stage player spawn is grounded above the floor');
+
 function noThrowReturn(fn) { try { return fn(); } catch (e) { console.log('   parse error:', e.message); return null; } }
 
 /* ========================================================= tilemap tests */
@@ -395,6 +401,9 @@ const gameA = makeGame(saveA);
 const play = new PlayScene(gameA);
 noThrow(() => play.enter({ index: 0, checkpoint: -1 }), 'PlayScene.enter');
 eq(play.state, 'intro', 'begins in the intro state');
+const playerScreen = play.cam.worldToScreen(play.player.x, play.player.y);
+ok(playerScreen.y - play.player.h / 2 >= 0 && playerScreen.y + play.player.h / 2 <= 360,
+  'player body is fully visible inside the viewport at stage start');
 
 // Advance past the intro.
 for (let i = 0; i < 40; i++) { gameA.input.beginFrame(); play.update(1 / 60); }
@@ -420,10 +429,11 @@ press(gameA.input, 'Space');
 gameA.input.beginFrame(); play.update(1 / 60);
 release(gameA.input, 'Space');
 ok(play.player.stats.jumps >= 1, 'jump registered');
+const boltsBefore = play.player.stats.bolts;
 press(gameA.input, 'KeyJ');
 for (let i = 0; i < 8; i++) { gameA.input.beginFrame(); play.update(1 / 60); }
 release(gameA.input, 'KeyJ');
-ok(play.shots.live > 0 || true, 'attack path ran without error');
+ok(play.player.stats.bolts > boltsBefore, 'attack input creates a real ember bolt');
 
 // Pause + resume.
 press(gameA.input, 'Escape');
