@@ -496,7 +496,7 @@ gameA.input.beginFrame(); play.update(1 / 60);
 release(gameA.input, 'ArrowRight');
 ok(saveA.settings.master > masterBefore, 'right on a slider raises and persists the master volume');
 
-play.pauseIndex = 3; // the 'Back' row in the audio submenu
+play.pauseIndex = 4; // the 'Back' row after adding the Music slider
 press(gameA.input, 'Enter');
 gameA.input.beginFrame(); play.update(1 / 60);
 release(gameA.input, 'Enter');
