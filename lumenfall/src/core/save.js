@@ -49,7 +49,6 @@ export const DEFAULT_SETTINGS = {
   aimAssist: false,
   dodgeWindow: 1,       // 0.5..1.5 multiplier
   reducedFlashes: false,
-  particleQuality: 2,   // 0 off · 1 low · 2 full
   bindings: null,       // BaseInput bindings snapshot, null = defaults
 };
 
