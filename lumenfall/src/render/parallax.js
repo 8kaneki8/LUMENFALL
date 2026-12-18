@@ -27,7 +27,7 @@ export const BIOMES = {
       { depth: 0.42, kind: 'pillars', color: '#3d2c1f', alpha: 1, base: 0.92, scale: 1 },
       { depth: 0.62, kind: 'rubble', color: '#1d1510', alpha: 1, base: 1.02, scale: 1 },
     ],
-    ambientParticle: 'ash', ambientRate: 3.2,
+    ambientParticle: 'ash', ambientRate: 3.2, weather: 'ashfall',
     ambient: 'wind', music: 'ashen',
     vignette: 0.42,
   },
@@ -47,7 +47,7 @@ export const BIOMES = {
       { depth: 0.56, kind: 'canopy', color: '#0e2f28', alpha: 1, base: 0.06, scale: 1, glow: '#8fffe0' },
       { depth: 0.74, kind: 'ferns', color: '#081f1b', alpha: 1, base: 1.04, scale: 1, glow: '#4ff0c0' },
     ],
-    ambientParticle: 'petal', ambientRate: 2.4,
+    ambientParticle: 'petal', ambientRate: 2.4, weather: 'petals',
     ambient: 'forest', music: 'glow',
     vignette: 0.38,
   },
@@ -67,7 +67,7 @@ export const BIOMES = {
       { depth: 0.60, kind: 'coral', color: '#0b2030', alpha: 1, base: 1.0, scale: 1, glow: '#7fe0ff' },
       { depth: 0.78, kind: 'rubble', color: '#06121e', alpha: 1, base: 1.06, scale: 1 },
     ],
-    ambientParticle: 'bubble', ambientRate: 4.2,
+    ambientParticle: 'bubble', ambientRate: 4.2, weather: 'rain',
     ambient: 'water', music: 'cistern',
     vignette: 0.46,
   },
@@ -87,7 +87,7 @@ export const BIOMES = {
       { depth: 0.52, kind: 'arches', color: '#1a1128', alpha: 1, base: 0.94, scale: 1 },
       { depth: 0.72, kind: 'bells', color: '#120c1e', alpha: 1, base: 0.12, scale: 1, glow: '#ffd79a' },
     ],
-    ambientParticle: 'ember', ambientRate: 3.6,
+    ambientParticle: 'ember', ambientRate: 3.6, weather: 'sparks',
     ambient: 'highWind', music: 'tower',
     vignette: 0.44,
   },
@@ -107,7 +107,7 @@ export const BIOMES = {
       { depth: 0.50, kind: 'pillars', color: '#150e26', alpha: 1, base: 0.98, scale: 1.1, glow: '#9a7aff' },
       { depth: 0.74, kind: 'rubble', color: '#0a0714', alpha: 1, base: 1.06, scale: 1 },
     ],
-    ambientParticle: 'shadow', ambientRate: 2.2,
+    ambientParticle: 'shadow', ambientRate: 2.2, weather: 'sparks',
     ambient: 'void', music: 'spire',
     vignette: 0.56,
   },
@@ -670,7 +670,15 @@ export class Backdrop {
     this.patternW = Math.max(640, Math.ceil((opts.worldWidth || 3200) / 3));
     this.layers = this.biome.layers.map((cfg, i) => new Layer(cfg, this.seed + i * 7919, this.patternW));
     this.t = 0;
-    this.weather = opts.weather ?? (biomeId === 'cistern' ? 'rain' : biomeId === 'tower' ? 'sparks' : null);
+    // Weather resolution: explicit opt > biome data (region biomes declare
+    // weather in regions.js) > thematic default per biome id.
+    const WEATHER_BY_BIOME = {
+      cistern: 'rain', tower: 'sparks', ashen: 'ashfall', glow: 'petals', spire: 'sparks',
+      'frozen-cathedral': 'snow', 'forgotten-forest': 'petals', 'lost-gardens': 'petals',
+      'hollow-mines': 'ashfall', 'cursed-library': 'ashfall', 'shadow-world': 'sparks',
+      'old-castle': 'rain',
+    };
+    this.weather = opts.weather ?? this.biome.weather ?? WEATHER_BY_BIOME[biomeId] ?? null;
     this._weatherSeed = new RNG(this.seed + 99);
     this._drops = null;
     this.skyOffset = 0;
@@ -701,6 +709,9 @@ export class Backdrop {
       for (const d of this._drops) {
         d.y += d.vy * dt * w;
         d.x += d.vx * dt;
+        if (this.weather === 'snow' || this.weather === 'petals') {
+          d.x += Math.sin(this.t * 1.7 + (d.ph || 0)) * 0.03 * dt;
+        }
         if (d.y > 1.15) { d.y = -0.1; d.x = this._weatherSeed.next(); }
         if (d.x > 1.1) d.x -= 1.2;
         if (d.x < -0.1) d.x += 1.2;
@@ -716,15 +727,26 @@ export class Backdrop {
   }
 
   _initDrops(cam) {
-    const n = this.weather === 'rain' ? 130 : 70;
+    const n = this.weather === 'rain' ? 130
+      : this.weather === 'snow' ? 110
+      : this.weather === 'petals' || this.weather === 'ashfall' ? 60 : 70;
     this._drops = [];
     for (let i = 0; i < n; i++) {
+      const w = this.weather;
       this._drops.push({
         x: this._weatherSeed.next(),
         y: this._weatherSeed.next(),
-        vy: this.weather === 'rain' ? this._weatherSeed.range(0.9, 1.5) : this._weatherSeed.range(0.15, 0.4),
-        vx: this.weather === 'rain' ? this._weatherSeed.range(-0.16, -0.08) : this._weatherSeed.range(-0.03, 0.03),
-        len: this.weather === 'rain' ? this._weatherSeed.range(8, 20) : 2,
+        vy: w === 'rain' ? this._weatherSeed.range(0.9, 1.5)
+          : w === 'snow' ? this._weatherSeed.range(0.10, 0.24)
+          : w === 'petals' ? this._weatherSeed.range(0.06, 0.16)
+          : w === 'ashfall' ? this._weatherSeed.range(0.08, 0.2)
+          : this._weatherSeed.range(0.15, 0.4),
+        vx: w === 'rain' ? this._weatherSeed.range(-0.16, -0.08)
+          : w === 'snow' || w === 'petals' ? this._weatherSeed.range(-0.05, 0.05)
+          : this._weatherSeed.range(-0.03, 0.03),
+        len: w === 'rain' ? this._weatherSeed.range(8, 20) : 2,
+        ph: this._weatherSeed.range(0, TAU),
+        s: this._weatherSeed.range(0.8, 2.2),
       });
     }
     void cam;
@@ -812,6 +834,27 @@ export class Backdrop {
         ctx.fillRect(0, 0, viewW, viewH);
         ctx.restore();
       }
+    } else if (this.weather === 'snow' || this.weather === 'petals' || this.weather === 'ashfall') {
+      ctx.save();
+      for (const d of this._drops) {
+        const x = d.x * viewW + Math.sin(this.t * 1.7 + (d.ph || 0)) * 6;
+        const y = d.y * viewH;
+        if (this.weather === 'snow') {
+          ctx.fillStyle = `rgba(235,248,255,${0.35 + 0.4 * Math.abs(Math.sin(this.t + (d.ph || 0)))})`;
+          ctx.beginPath(); ctx.arc(x, y, d.s || 1.4, 0, TAU); ctx.fill();
+        } else if (this.weather === 'petals') {
+          ctx.save();
+          ctx.translate(x, y);
+          ctx.rotate(this.t * 1.4 + (d.ph || 0));
+          ctx.fillStyle = 'rgba(255,190,220,0.55)';
+          ctx.beginPath(); ctx.ellipse(0, 0, 3.2, 1.6, 0, 0, TAU); ctx.fill();
+          ctx.restore();
+        } else {
+          ctx.fillStyle = 'rgba(210,190,170,0.4)';
+          ctx.fillRect(x, y, 1.8, 1.8);
+        }
+      }
+      ctx.restore();
     } else if (this.weather === 'sparks') {
       ctx.save();
       for (const d of this._drops) {

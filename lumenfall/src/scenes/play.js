@@ -23,13 +23,65 @@ import { Camera } from '../core/camera.js';
 import { Particles } from '../core/particles.js';
 import { ProjectileSystem } from '../entities/projectiles.js';
 import { Player, PLAYER } from '../entities/player.js';
-import { spawnEnemies } from '../entities/enemies.js';
-import { spawnBossForStage, BOSSES } from '../entities/bosses.js';
+import {
+  spawnEnemies, spawnSpeciesForRegion, spawnBestiaryEnemy, drawBestiaryEnemy,
+} from '../entities/enemies.js';
+import { recordSeen, recordKill } from '../entities/bestiary-data.js';
+import {
+  spawnBossForStage, BOSSES, REGION_BOSSES, spawnRegionBoss,
+} from '../entities/bosses.js';
+import { computeDynamicDifficulty, ABILITY_DEFS } from '../core/abilities.js';
 import * as Art from '../render/art.js';
 import { UI, text, panel, bar, roundRect, keycap, title } from '../ui/ui.js';
+import { t, isArabic, STAGE_AR, ABILITY_AR } from '../core/i18n.js';
 
 const VW = 640;
 const VH = 360;
+
+/** Region stage id (levels/regions) -> bestiary region id (bestiary-data). */
+const BESTIARY_REGION = {
+  'forgotten-forest': 'forest', 'ash-valley': 'ash', 'hollow-mines': 'mines',
+  'crimson-land': 'crimson', 'drowned-kingdom': 'sunken',
+  'frozen-cathedral': 'frozen', 'cursed-library': 'library',
+  'shadow-world': 'shadow', 'old-castle': 'castle', 'deep-abyss': 'abyss',
+  'lost-gardens': 'gardens', 'broken-empire': 'empire',
+  // authored biomes (light variety in the original five stages)
+  ashen: 'ash', glow: 'forest', cistern: 'sunken', tower: 'library', spire: 'shadow',
+};
+
+/** Authored enemy kind -> bestiary class used when replacing it in a region. */
+const CLASS_FOR_KIND = {
+  cinderling: 'normal', hound: 'stealth', moth: 'flyer',
+  stalker: 'heavy', eel: 'flyer', wraith: 'ranged',
+};
+
+/**
+ * Damage sources whose onEnemyHit/onEnemyKilled hooks the Player already
+ * fires itself (dash/nova/area abilities). PlayScene fires the hooks for
+ * every other source (projectiles, clone, meteors, chain extras, reflect)
+ * so combo/lifesteal/reward events happen exactly once per hit.
+ */
+const PLAYER_HOOK_SOURCES = new Set([
+  'dash', 'nova', 'whirlwind', 'fire_burst', 'ice_nova', 'blink_strike',
+  'solar_cataclysm', 'phoenix_rebirth', 'chain_lightning', 'ground_pound',
+]);
+
+/** Original boss -> abilities granted on defeat (unlock.type 'boss'). */
+const BOSS_ABILITY_REWARDS = {
+  warden: ['piercing_bolt', 'fire_burst'],
+  bellwright: ['chain_lightning', 'hover', 'fast_travel_attune'],
+  aurel: ['umbra_mastery', 'meteor_rain'],
+};
+
+/** Secret-cache milestones -> secret abilities (unlock.type 'secret'). */
+const SECRET_ABILITY_MILESTONES = [
+  [1, 'secret_sense'], [3, 'grapple_hook'], [6, 'split_bolt'],
+  [9, 'lifesteal'], [12, 'lucky_mote'], [15, 'void_bolt'],
+];
+
+const STATUS_COLORS = {
+  burn: '#ff8a3d', poison: '#7ee787', freeze: '#9ff3ff', shock: '#ffe9a8',
+};
 
 /** Ability order used by the HUD strip. */
 const ABILITY_ORDER = ['bolt', 'dash', 'wings', 'nova', 'glide'];
@@ -89,20 +141,39 @@ export class PlayScene {
     this.kills = { dash: 0, bolt: 0, nova: 0, total: 0 };
     this.banner = null;
     this.hintT = 0;
+    this.damageNumbers = [];  // floating combat text (Settings toggle)
+    this.emberFlashT = 0;     // HUD pulse when an ability is denied
 
     this.pause = null;
     this.results = null;
     this.mapOpen = false;
+
+    // --- integration state (abilities / bestiary / region bosses)
+    this.difficulty = null;       // computeDynamicDifficulty snapshot
+    this.regionBossId = null;     // region guardian guarding this stage, if any
+    this.pendingStrikes = [];     // delayed clone/meteor strikes {t,x,y,...}
+    this.fxLines = [];            // transient lightning/grapple lines
+    this.fxRings = [];            // transient ability rings {x,y,r,t,dur,color}
+    this.floatTexts = [];         // reward popups {x,y,text,t,color}
+    this.slowFxT = 0;             // time-slow vignette timer
+    this._wardCd = 0;             // void-cloak equipment ward cooldown
+    this._equipAcc = 0;          // fractional equipment damage accumulator
+    this._fastTravelSel = 0;      // pause-menu fast-travel cursor
 
     this._fade = 0;
   }
 
   // Always read the current profile object; SaveManager.load() replaces it.
   get settings() { return this.save.settings; }
+  get lang() { return this.settings.language || 'ar'; }
+  tr(key, vars) { return t(this.lang, key, vars); }
+  stageName() {
+    return isArabic(this.lang) && STAGE_AR[this.def.id] ? STAGE_AR[this.def.id].name : this.def.name;
+  }
 
   /* ================================================================== enter */
   enter(params = {}) {
-    this.index = clamp(params.index ?? 0, 0, this.save.data ? 4 : 4);
+    this.index = clamp(params.index ?? 0, 0, Math.max(0, this.game.levels.length - 1));
     this.mapOpen = false;
     this.checkpointIndex = params.checkpoint ?? -1;
     this._build();
@@ -146,6 +217,8 @@ export class PlayScene {
     this.results = null;
     this.banner = null;
     this.hitStopT = 0;
+    this.damageNumbers.length = 0;
+    this.emberFlashT = 0;
 
     const def = this.game.levels[this.index];
     const parsed = parseLevel(def);
@@ -153,16 +226,36 @@ export class PlayScene {
     this.def = def;
     this.biome = getBiome(def.biome);
 
+    // Skill points owed by lifetime progress are granted exactly once
+    // (delta-based in the save), so this is safe on every stage build.
+    if (typeof this.save.awardProgressSkillPoints === 'function') {
+      this.save.awardProgressSkillPoints();
+    }
+    // Dynamic difficulty snapshot for this stage: settings difficulty
+    // (0 story .. 3 nightmare) scaled by stage/power, mercy on deaths.
+    const prog = this.save.progress;
+    this.difficulty = computeDynamicDifficulty({
+      difficulty: Number(this.settings.difficulty ?? 1),
+      stageIndex: def.index,
+      abilityCount: (prog.abilities || []).length,
+      bossesDefeated: Object.keys(this.save.data?.stats?.bossKills || {}).length,
+      level: prog.level || 1,
+      deaths: prog.deaths || 0,
+      secretsFound: Object.values(prog.secretsFound || {}).reduce((a, n) => a + (Number(n) || 0), 0),
+    });
+
     this.map = new TileMap(parsed.rows, { biome: def.biome });
     this.map.biome = def.biome;
     this.backdrop = new Backdrop(def.biome, {
       seed: def.index * 613 + 7,
       worldWidth: parsed.pixelWidth,
+      weather: this.biome.weather, // region biome weather (rain/sparks/…)
     });
 
     this.particles.clear();
     this.shots.clear();
     this.cam.trauma = 0;
+    this._miniCache = null;
 
     // --- player
     const spawn = (this.checkpointIndex >= 0 && parsed.checkpointSpawns[this.checkpointIndex])
@@ -171,10 +264,19 @@ export class PlayScene {
     this.spawnPoint = { x: spawn.x, y: spawn.y };
     this.player = new Player({ x: spawn.x, y: spawn.y }, {
       abilities: this.save.progress.abilities.slice(),
+      abilityLevels: { ...(this.save.progress.abilityLevels || {}) },
     });
 
-    // --- enemies
-    this.enemies = spawnEnemies(parsed.enemies);
+    // --- enemies: region stages are populated by bestiary species of the
+    // region; authored stages keep their cast with light species variety.
+    this.enemies = this._spawnStageEnemies(parsed.enemies, def);
+    this.pendingStrikes.length = 0;
+    this.fxLines.length = 0;
+    this.fxRings.length = 0;
+    this.floatTexts.length = 0;
+    this.slowFxT = 0;
+    this._wardCd = 0;
+    this._equipAcc = 0;
 
     // --- object layer
     this.props = parsed.props;
@@ -205,8 +307,112 @@ export class PlayScene {
     // Opening flourish.
     this.particles.emit('motes', this.player.x, this.player.y - 4, { count: 16 });
 
+    // Region guardian: the fourth stage of every region (indices 8,12,…,52)
+    // is guarded by that region's boss in front of the exit portal.
+    this.regionBossId = null;
+    this.regionBossTrigger = null;
+    if (def.regionId && REGION_BOSSES[def.regionId]
+        && (def.index - 5) % 4 === 3 && this.portal) {
+      this.regionBossId = def.regionId;
+      this.regionBossTrigger = { x: Math.max(200, this.portal.x - 300), y: this.portal.y };
+    }
+
     // The exit portal stays inert until its condition is met.
-    if (this.portal) this.portal.active = !def.bossId;
+    if (this.portal) this.portal.active = !def.bossId && !this.regionBossId;
+
+    // Entering a stage discovers it and attunes its fast-travel point.
+    if (typeof this.save.discoverArea === 'function') this.save.discoverArea(def.id);
+    if (typeof this.save.unlockFastTravel === 'function') this.save.unlockFastTravel(def.id);
+  }
+
+  /**
+   * Build the stage's enemy list.
+   * Region stages (def.regionId): every authored spawn point becomes a
+   * bestiary species from that region (class matched to the authored kind,
+   * elites/miniboss sprinkled on later slots), same count and positions.
+   * Authored stages: original cast, with every third non-armoured,
+   * non-water foe swapped for a low-tier species of the biome's region so
+   * the bestiary starts filling from stage one without breaking lessons.
+   */
+  _spawnStageEnemies(defs, def) {
+    const diff = this.difficulty;
+    const hpScale = diff ? diff.enemyHp : 1;
+    const region = BESTIARY_REGION[def.regionId || def.biome] || null;
+    const slot = def.regionId ? (def.index - 5) % 4 : -1;
+    const out = [];
+    (defs || []).forEach((d, i) => {
+      let enemy = null;
+      const patrol = d.patrol ? {
+        ...d.patrol,
+        left: Math.max(d.patrol.left, d.x - 170),
+        right: Math.min(d.patrol.right, d.x + 170),
+      } : undefined;
+      if (region && def.regionId) {
+        let classId = CLASS_FOR_KIND[d.kind] || 'normal';
+        // Later slots field tougher classes; the last foe of slot 3 (index 2)
+        // is a miniboss guard, slot 4 fields elites beside the region boss.
+        if (slot === 2 && i === defs.length - 1) classId = 'miniboss';
+        else if (slot === 3 && i % 3 === 2) classId = 'elite';
+        else if (slot >= 1 && i % 4 === 3 && classId === 'normal') classId = 'mage';
+        enemy = spawnSpeciesForRegion(region, d.x, d.y, {
+          classId, hpScale, patrol,
+          seed: Math.floor((d.seed ?? 0.5) * 100000) + def.index * 131 + i * 17,
+        });
+      } else if (region && i % 3 === 2 && d.kind !== 'stalker' && d.kind !== 'eel') {
+        enemy = spawnSpeciesForRegion(region, d.x, d.y, {
+          classId: d.kind === 'moth' ? 'flyer' : d.kind === 'wraith' ? 'ranged' : 'normal',
+          hpScale, patrol,
+          seed: Math.floor((d.seed ?? 0.5) * 100000) + def.index * 131 + i * 17,
+        });
+      }
+      if (!enemy) enemy = spawnEnemies([{ ...d }], hpScale)[0];
+      this._tuneEnemy(enemy);
+      out.push(enemy);
+    });
+    return out;
+  }
+
+  /** Apply dynamic-difficulty speed/damage and ability stealth to one foe. */
+  _tuneEnemy(e) {
+    if (!e) return e;
+    const diff = this.difficulty;
+    // Clone the stat block: authored kinds share ENEMY_KINDS entries.
+    e.K = { ...e.K };
+    if (diff) {
+      e.K.patrolSpeed = Math.round(e.K.patrolSpeed * diff.enemySpeed);
+      e.K.chaseSpeed = Math.round(e.K.chaseSpeed * diff.enemySpeed);
+      if (diff.enemyDamage >= 1.45 && e.dmg >= 2) e.dmg += 1;
+      else if (diff.enemyDamage <= 0.65 && e.dmg >= 2) e.dmg -= 1;
+    }
+    const aggroMul = this.player?.abilityStats?.aggroMul ?? 1;
+    if (aggroMul !== 1) {
+      e.K.detect = Math.round(e.K.detect * aggroMul);
+      e.K.deAggro = Math.round(e.K.deAggro * aggroMul);
+    }
+    if (!e.reward) e.reward = { motes: 1, score: 10 };
+    e._status = null;
+    e._seenRecorded = false;
+    return e;
+  }
+
+  /** Summoner region bosses call this; minions are real bestiary species. */
+  spawnRegionMinion(boss, i = 0) {
+    const region = BESTIARY_REGION[boss.regionId] || 'forest';
+    const x = clamp(boss.x + (i - 1) * 46, boss.arena.left + 20, boss.arena.right - 20);
+    const y = boss.grounded ? boss.y - 10 : boss.y + 30;
+    const m = spawnSpeciesForRegion(region, x, y, {
+      classId: i === 1 ? 'flyer' : 'normal',
+      hpScale: this.difficulty ? this.difficulty.enemyHp : 1,
+      seed: Math.floor(this.time * 1000) + i * 7919 + boss.uid,
+      patrol: { left: boss.arena.left, right: boss.arena.right, aerial: i === 1 },
+    });
+    if (!m) return null;
+    this._tuneEnemy(m);
+    m.aggro = 1;
+    m.summonedBy = boss.uid;
+    this.enemies.push(m);
+    this.particles.emit('shadow', m.x, m.y, { count: 12 });
+    return m;
   }
 
   /* ================================================================ objects */
@@ -263,12 +469,59 @@ export class PlayScene {
 
   /** True when the exit condition for this stage is satisfied. */
   _objectiveMet() {
-    if (this.def.bossId) return this.bossDefeated;
+    if (this.def.bossId || this.regionBossId) return this.bossDefeated;
+    return true;
+  }
+
+  /** Equipped item ids by save slot (weapon/armor/trinket), legacy-safe. */
+  _equipped() {
+    const prog = this.save.progress;
+    const eq = prog.equipment || {};
+    const legacy = prog.equipped || {};
+    return {
+      weapon: eq.weapon || legacy.weapon || null,
+      armor: eq.armor || legacy.cloak || legacy.armor || null,
+      trinket: eq.trinket || legacy.relic || legacy.charm || legacy.trinket || null,
+    };
+  }
+
+  /** Push quest progress into the save (menu quests screen reads these). */
+  _syncQuests() {
+    if (typeof this.save.setQuest !== 'function') return;
+    const prog = this.save.progress;
+    const seen = Object.keys(prog.bestiaryProgress?.seen || {}).length;
+    const relics = (prog.relics || []).filter((r) => r.startsWith('relic-')).length;
+    const secrets = Object.values(prog.secretsFound || {}).reduce((a, n) => a + (Number(n) || 0), 0);
+    const kills = (this.save.data?.stats?.enemiesSlain || 0) + this.kills.total;
+    const put = (id, progress, goal) => this.save.setQuest(
+      id, progress >= goal ? 'completed' : 'active', progress);
+    put('main', prog.clearedStages.length, this.game.levels.length);
+    put('bestiary', seen, 432);
+    put('region-bosses', relics, Object.keys(REGION_BOSSES).length);
+    put('kills', kills, 250);
+    put('secrets', secrets, 20);
+  }
+
+  /** Grant an ability with banner + player sync; returns true if new. */
+  _grantAbility(id, bannerText = null) {
+    if (!id || this.save.hasAbility(id)) return false;
+    this.save.unlockAbility(id);
+    if (this.player) this.player.unlock(id);
+    const info = this.game.abilityInfo ? this.game.abilityInfo(id) : null;
+    const name = isArabic(this.lang)
+      ? (ABILITY_AR[id] || info?.nameAr || info?.name || id)
+      : (info?.name || id);
+    this.banner = {
+      text: bannerText || this.tr('powerUnlocked', { name }),
+      t: 0, dur: 3.0, big: true,
+    };
+    this.audio.playSfx('unlock', { vol: 0.9 });
     return true;
   }
 
   _complete() {
     if (this.state === 'victory') return;
+    this._wasCleared = this.save.progress.clearedStages.includes(this.def.id);
     this.state = 'victory';
     this.stateT = 0;
     const def = this.def;
@@ -288,6 +541,23 @@ export class PlayScene {
       deaths: this.deaths, playTimeMs: timeMs, bossId: this.bossDefeated ? def.bossId : null,
     });
     const earned = [...new Set([...earnedA, ...earnedB])];
+    // First-clear region reward (motes / relic shard) + stage abilities.
+    if (!this._wasCleared) {
+      const reward = def.completionReward;
+      if (reward && reward.type === 'motes') {
+        const amount = Math.round((reward.amount || 0) * (this.difficulty?.reward || 1));
+        this.save.addMotes(amount);
+        this.floatTexts.push({ x: this.player.x, y: this.player.y - 30, text: `+${amount}`, t: 0, color: UI.ember });
+      } else if (reward && reward.type === 'relic-shard') {
+        if (typeof this.save.addItem === 'function') this.save.addItem('relic-shard', reward.amount || 1);
+      }
+      for (const a of ABILITY_DEFS) {
+        if (a.unlock?.type === 'stage' && a.unlock.stage === def.index + 1) {
+          this._grantAbility(a.id);
+        }
+      }
+    }
+    this._syncQuests();
     this.results = { r, earned, nextIndex: def.index + 1, hasNext: def.index + 1 < this.game.levels.length };
     this.save.clearCheckpoint();
     this.audio.playTheme('victory', { fade: 0.4 });
@@ -305,9 +575,13 @@ export class PlayScene {
     if (this.boss && !this.bossDefeated) {
       // A boss fight is all-or-nothing: rewind the encounter.
       this.boss.reset();
+      this.bossSpawned = true;
     }
+    if (this.bossDefeated && this.portal) this.portal.active = true;
     this.shots.clear();
     this.particles.clear();
+    this.pendingStrikes.length = 0;
+    this.fxLines.length = 0;
     this.map.resetCrumble();
     this.cam.snapTo(this.player.x, this.player.y);
     this.cam.setBounds(this.camBoundsOverride || this.map.bounds);
@@ -315,7 +589,6 @@ export class PlayScene {
     this.stateT = 0;
     this.audio.playTheme(this.biome.music, { fade: 0.6 });
     this.audio.setIntensity(this.boss ? 1 : 0);
-    this.stageDamage = Math.max(this.stageDamage, this.stageDamage);
   }
 
   /* ============================================================= world hooks */
@@ -330,6 +603,7 @@ export class PlayScene {
   hitStop(sec) { this.hitStopT = Math.max(this.hitStopT, sec); }
 
   onEvent(name, data) {
+    if (name === 'ember_denied') this.emberFlashT = 0.45;
     if (name === 'damage') {
       this.stageDamage += data && data.dmg ? data.dmg : 1;
       this.statsDamage = (this.statsDamage || 0) + 1;
@@ -337,27 +611,226 @@ export class PlayScene {
   }
 
   hurtPlayer(dmg, dir) {
+    // Void-cloak equipment: a ward that negates one hit every 6 seconds.
+    if (dmg > 0 && this._equipped().armor === 'void_cloak_item' && this._wardCd <= 0
+        && !this.player.dead && this.player.iframes <= 0 && !this.player.invuln) {
+      this._wardCd = 6;
+      this.player.iframes = Math.max(this.player.iframes, 0.6);
+      this.fxRings.push({ x: this.player.x, y: this.player.y, r: 26, t: 0, dur: 0.4, color: '#b08cff' });
+      this.particles.emit('spark', this.player.x, this.player.y, { count: 14, color: '#b08cff' });
+      this.audio.playSfx('shield', { vol: 0.7 });
+      return false;
+    }
     return this.player.hurt(dmg, dir, this);
   }
 
   damageEnemy(e, dmg, opts = {}) {
     const src = opts.source || 'bolt';
-    const killed = e.hurt(dmg, opts, this);
+    // Elemental weakness: matching element adds +1 (the species' own
+    // weakness-source doubling lives in enemies.js hurt()).
+    let amount = dmg;
+    if (opts.element && e.weakness && opts.element === e.weakness.element
+        && src !== e.weakness.source) {
+      amount += 1;
+      opts = { ...opts, crit: true };
+    }
+    // Equipment: bolt charm / nova core accumulate fractional bonus damage.
+    const eq = this._equipped();
+    if ((src === 'bolt' && eq.weapon === 'bolt_charm')
+        || (src === 'nova' && eq.weapon === 'nova_core')) {
+      this._equipAcc += 0.34;
+      if (this._equipAcc >= 1) { amount += 1; this._equipAcc -= 1; }
+    }
+    const hpBefore = e.hp;
+    const killed = e.hurt(amount, opts, this);
+    const dealt = hpBefore - e.hp;
+    this._spawnDamageNumber(e.x, e.y - e.h / 2 - 4, dealt, opts);
+    if (dealt > 0) {
+      this._recordSeen(e);
+      if (opts.status) this._applyStatus(e, opts.status, opts.statusDuration, opts);
+      if (!PLAYER_HOOK_SOURCES.has(src) && src !== 'status') {
+        this.player.onEnemyHit({
+          damage: dealt, x: e.x, y: e.y, source: src,
+          element: opts.element || null, status: opts.status || null,
+          statusDuration: opts.statusDuration || 0,
+        });
+      }
+    }
     if (killed) {
       this.kills.total++;
       if (src === 'dash') this.kills.dash++;
-      else if (src === 'bolt') this.kills.bolt++;
+      else if (src === 'bolt' || src === 'charged_bolt' || src === 'aerial_strike') this.kills.bolt++;
       else if (src === 'nova') this.kills.nova++;
+      this._onEnemyKilledRewards(e, src);
+      if (!PLAYER_HOOK_SOURCES.has(src) && src !== 'status') {
+        this.player.onEnemyKilled({ x: e.x, y: e.y, source: src });
+      }
     }
     return killed;
   }
 
   damageBoss(dmg, opts = {}) {
     if (!this.boss) return false;
-    return this.boss.hurt(dmg, opts, this);
+    const src = opts.source || 'bolt';
+    let amount = dmg;
+    // Crown-shard trinket: +1 boss damage every other hit.
+    if (this._equipped().trinket === 'crown_shard') {
+      this._equipAcc += 0.5;
+      if (this._equipAcc >= 1) { amount += 1; this._equipAcc -= 1; }
+    }
+    const hpBefore = this.boss.hp;
+    const killed = this.boss.hurt(amount, opts, this);
+    const dealt = hpBefore - this.boss.hp;
+    this._spawnDamageNumber(this.boss.x, this.boss.y - this.boss.h / 2 - 6, dealt, opts);
+    if (dealt > 0) {
+      if (opts.status) this._applyStatus(this.boss, opts.status, opts.statusDuration, opts);
+      if (!PLAYER_HOOK_SOURCES.has(src) && src !== 'status') {
+        this.player.onEnemyHit({ damage: dealt, x: this.boss.x, y: this.boss.y, source: src });
+        if (killed) this.player.onEnemyKilled({ x: this.boss.x, y: this.boss.y, source: src });
+      }
+    }
+    return killed;
   }
 
-  onEnemyKilled() { /* telemetry already folded in damageEnemy */ }
+  /** Bestiary discovery on first damaging contact / aggro (see update). */
+  _recordSeen(e) {
+    if (!e || !e.speciesId || e._seenRecorded) return;
+    e._seenRecorded = true;
+    const prog = this.save.progress;
+    const before = prog.bestiaryProgress || { seen: {}, kills: {} };
+    const { progress, isNew } = recordSeen(before, e.speciesId);
+    prog.bestiaryProgress = progress;
+    if (typeof this.save.recordBestiarySeen === 'function') {
+      // Keep discoveredEnemies in sync without double-writing seen.
+      if (isNew) this.save.discoverEnemy(e.speciesId);
+    }
+    if (typeof this.save.queueSave === 'function') this.save.queueSave();
+    if (isNew) {
+      this.floatTexts.push({
+        x: e.x, y: e.y - e.h / 2 - 14,
+        text: isArabic(this.lang) ? `اكتشاف: ${e.speciesName || ''}` : 'New discovery',
+        t: 0, color: UI.lumen,
+      });
+      this._syncQuests();
+    }
+  }
+
+  /** Kill rewards: bestiary record, motes, xp — scaled by difficulty/abilities. */
+  _onEnemyKilledRewards(e, src) {
+    const stats = this.player.abilityStats || {};
+    const diffReward = this.difficulty?.reward || 1;
+    const sigilMul = this._equipped().trinket === 'ashen_sigil' ? 1.2 : 1;
+    const baseMotes = e.reward?.motes ?? 1;
+    const motes = Math.max(1, Math.round(
+      baseMotes * diffReward * (stats.moteMul || 1) * sigilMul));
+    this.stageMotes += motes;
+    this.save.addMotes(motes);
+    const xp = Math.round((e.species ? 4 + (e.level || 1) : 5)
+      * diffReward * (stats.xpMul || 1));
+    if (typeof this.save.addXp === 'function') {
+      const res = this.save.addXp(xp);
+      if (res && res.levelsGained > 0) {
+        this.banner = {
+          text: isArabic(this.lang) ? `مستوى ${res.level}!` : `Level ${res.level}!`,
+          t: 0, dur: 2.2, big: true,
+        };
+        this.audio.playSfx('achievement', { vol: 0.7 });
+      }
+    }
+    this.floatTexts.push({ x: e.x, y: e.y - e.h / 2 - 8, text: `+${motes}`, t: 0, color: UI.ember });
+    this.particles.emit('motes', e.x, e.y, { count: Math.min(16, 4 + motes) });
+    if (e.speciesId) {
+      const prog = this.save.progress;
+      const before = prog.bestiaryProgress || { seen: {}, kills: {} };
+      const { progress } = recordKill(before, e.speciesId);
+      prog.bestiaryProgress = progress;
+      if (typeof this.save.queueSave === 'function') this.save.queueSave();
+    }
+    void src;
+  }
+
+  /**
+   * Status effects owned by the scene (enemies/bosses have no status
+   * system of their own): burn/poison tick damage, freeze/shock slow.
+   */
+  _applyStatus(target, status, duration = 2, opts = {}) {
+    if (!target || target.dead || !status) return;
+    if (!target._status) target._status = {};
+    const dur = Math.max(0.4, duration || 2);
+    target._status[status] = {
+      t: dur,
+      dps: status === 'burn' ? 1 : status === 'poison' ? 0.7 : 0,
+      acc: target._status[status]?.acc || 0,
+      slow: opts.slow ?? (status === 'freeze' ? 0.45 : status === 'shock' ? 0.65 : 1),
+    };
+    this.particles.emit('spark', target.x, target.y - 4, {
+      count: 6, color: STATUS_COLORS[status] || '#ffffff', speedScale: 0.7,
+    });
+  }
+
+  /** Slow factor from active statuses (1 = unaffected). */
+  _statusSlow(target) {
+    if (!target?._status) return 1;
+    let slow = 1;
+    for (const st of Object.values(target._status)) slow = Math.min(slow, st.slow ?? 1);
+    return slow;
+  }
+
+  /** Tick burn/poison damage; called once per frame per foe. */
+  _tickStatus(target, dt, isBoss = false) {
+    if (!target?._status || target.dead) return;
+    for (const [name, st] of Object.entries(target._status)) {
+      st.t -= dt;
+      if (st.t <= 0) { delete target._status[name]; continue; }
+      if (st.dps > 0) {
+        st.acc += st.dps * dt;
+        if (Math.random() < dt * 5) {
+          this.particles.emit('ember', target.x, target.y - target.h * 0.3, {
+            count: 1, color: STATUS_COLORS[name],
+          });
+        }
+        while (st.acc >= 1 && !target.dead) {
+          st.acc -= 1;
+          if (isBoss) this.damageBoss(1, { source: 'status', pierce: true, element: name === 'burn' ? 'fire' : 'venom' });
+          else this.damageEnemy(target, 1, { source: 'status', pierce: true, element: name === 'burn' ? 'fire' : 'venom' });
+        }
+      }
+    }
+  }
+
+  /** Charged-bolt explosion (projectile callback). */
+  onProjectileExplode(p, directTarget = null) {
+    const radius = p.explosiveRadius || 46;
+    this.fxRings.push({ x: p.x, y: p.y, r: radius, t: 0, dur: 0.35, color: '#ffb347' });
+    this.particles.emit('explode', p.x, p.y, { count: 18, speedScale: 0.9 });
+    this.audio.playSfx('explode', { vol: 0.5, pitch: 1.2, throttle: 80 });
+    this.cam.addTrauma(0.18);
+    for (const e of [...this.enemies]) {
+      if (e.dead || e === directTarget) continue;
+      if (Math.hypot(e.x - p.x, e.y - p.y) <= radius) {
+        this.damageEnemy(e, Math.max(1, p.damage - 1), {
+          source: p.source || 'charged_bolt', pierce: true,
+          kb: Math.sign(e.x - p.x) * 200, element: p.element, status: p.status,
+          statusDuration: p.statusDuration,
+        });
+      }
+    }
+    if (this.boss && !this.boss.dead && this.boss !== directTarget
+        && Math.hypot(this.boss.x - p.x, this.boss.y - p.y) <= radius + 30) {
+      this.damageBoss(Math.max(1, p.damage - 1), { source: p.source || 'charged_bolt', pierce: true });
+    }
+  }
+
+  _spawnDamageNumber(x, y, amount, opts = {}) {
+    if (this.settings.damageNumbers === false || !(amount > 0)) return;
+    if (this.damageNumbers.length > 24) this.damageNumbers.shift();
+    this.damageNumbers.push({
+      x: x + (Math.random() * 10 - 5), y, amount,
+      t: 0, dur: 0.75, pierce: !!opts.pierce, umbra: !!opts.umbra, crit: !!opts.crit,
+    });
+  }
+
+  onEnemyKilled() { /* rewards/bestiary folded in damageEnemy */ }
 
   onPlayerDeath() {
     this.state = 'dead';
@@ -369,6 +842,7 @@ export class PlayScene {
 
   onBossDefeated(boss) {
     this.bossDefeated = true;
+    this._grantBossRewards(boss);
     this.camBoundsOverride = null;
     this.cam.setBounds(this.map.bounds);
     this.cam.setZoom(1);
@@ -379,7 +853,44 @@ export class PlayScene {
       this.portal.active = true;
     }
     this.save.setCheckpoint(this.def.id, Math.max(0, this.checkpoints.length - 1));
-    this.banner = { text: 'The way opens', t: 0, dur: 2.6 };
+    if (!this.banner || this.banner.dur < 2) {
+      this.banner = { text: this.tr('wayOpens'), t: 0, dur: 2.6 };
+    }
+    this._syncQuests();
+  }
+
+  /**
+   * Boss rewards: motes + xp scaled by difficulty; first kill of a region
+   * guardian also grants its ability, a relic and a skill point. Original
+   * bosses grant their boss-unlock abilities.
+   */
+  _grantBossRewards(boss) {
+    const diffReward = this.difficulty?.reward || 1;
+    const motes = Math.round((boss.regionBoss ? 60 : 80) * diffReward);
+    this.stageMotes += motes;
+    this.save.addMotes(motes);
+    if (typeof this.save.addXp === 'function') this.save.addXp(Math.round(120 * diffReward));
+    this.floatTexts.push({ x: boss.x, y: boss.y - 50, text: `+${motes}`, t: 0, color: UI.ember });
+    if (boss.regionBoss) {
+      const relicId = `relic-${boss.regionId}`;
+      const firstKill = !(this.save.progress.relics || []).includes(relicId);
+      if (firstKill) {
+        if (typeof this.save.addRelic === 'function') this.save.addRelic(relicId);
+        if (typeof this.save.grantSkillPoints === 'function') this.save.grantSkillPoints(1);
+        if (!this._grantAbility(boss.rewardAbility)) {
+          // Ability already owned: an extra skill point instead.
+          if (typeof this.save.grantSkillPoints === 'function') this.save.grantSkillPoints(1);
+        }
+      }
+      if (boss.speciesId) {
+        const prog = this.save.progress;
+        const { progress } = recordKill(prog.bestiaryProgress || { seen: {}, kills: {} }, boss.speciesId);
+        prog.bestiaryProgress = progress;
+      }
+    } else {
+      for (const id of BOSS_ABILITY_REWARDS[boss.id] || []) this._grantAbility(id);
+    }
+    if (typeof this.save.queueSave === 'function') this.save.queueSave();
   }
 
   /* ================================================================ update */
@@ -400,7 +911,28 @@ export class PlayScene {
     this.time += dt;
     this.stageTime += dt;
     if (this.hintT > 0) this.hintT -= dt;
+    if (this.emberFlashT > 0) this.emberFlashT -= rawDt;
+    for (let i = this.damageNumbers.length - 1; i >= 0; i--) {
+      const d = this.damageNumbers[i];
+      d.t += rawDt; d.y -= 34 * rawDt;
+      if (d.t >= d.dur) this.damageNumbers.splice(i, 1);
+    }
     if (this.banner) { this.banner.t += rawDt; if (this.banner.t > this.banner.dur) this.banner = null; }
+    if (this._wardCd > 0) this._wardCd -= rawDt;
+    if (this.slowFxT > 0) this.slowFxT -= rawDt;
+    for (let i = this.fxLines.length - 1; i >= 0; i--) {
+      this.fxLines[i].t += rawDt;
+      if (this.fxLines[i].t >= this.fxLines[i].dur) this.fxLines.splice(i, 1);
+    }
+    for (let i = this.fxRings.length - 1; i >= 0; i--) {
+      this.fxRings[i].t += rawDt;
+      if (this.fxRings[i].t >= this.fxRings[i].dur) this.fxRings.splice(i, 1);
+    }
+    for (let i = this.floatTexts.length - 1; i >= 0; i--) {
+      const f = this.floatTexts[i];
+      f.t += rawDt; f.y -= 26 * rawDt;
+      if (f.t > 1.4) this.floatTexts.splice(i, 1);
+    }
 
     if (this.input.justPressed('PAUSE')) { this._openPause(); return; }
     if (this.input.justPressed('MAP')) this.mapOpen = !this.mapOpen;
@@ -424,23 +956,38 @@ export class PlayScene {
       return;
     }
     this._consumeAttack();
+    this._consumeEffects();
+    this._updatePendingStrikes(dt);
+
+    // Time-slow (time_slow ability) scales foes and projectiles, not Cindra.
+    const timeScale = this.player.timeScale ?? 1;
+    if (timeScale < 1) this.slowFxT = Math.max(this.slowFxT, 0.2);
 
     // ---- enemies
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       if (e.dead && e.deadTime > 2.4) { this.enemies.splice(i, 1); continue; }
-      e.update(dt, this);
+      this._tickStatus(e, dt);
+      if (e.dead) continue;
+      e.update(dt * timeScale * this._statusSlow(e), this);
+      // Discovery on aggro, even without landing a hit.
+      if (!e.dead && e.aggro >= 0.55) this._recordSeen(e);
     }
 
     // ---- boss
     if (this.boss) {
-      this.boss.update(dt, this);
-      if (this.boss.dead && this.boss.deadTime > 3.4) this.boss = null;
+      this._tickStatus(this.boss, dt, true);
+      if (this.boss) {
+        this.boss.update(dt * timeScale * this._statusSlow(this.boss), this);
+        if (this.boss.dead && this.boss.deadTime > 3.4) this.boss = null;
+      }
     }
 
     // ---- projectiles + crumble
-    this.shots.update(dt, this);
+    this.shots.update(dt * timeScale, this);
+    this._consumeEffects();
     this.map.update(dt, (cx, cy) => {
+      this._miniCache = null; // terrain changed: rebuild the minimap layer
       this.particles.emit('shards', cx * TILE + TILE / 2, cy * TILE + TILE / 2, { count: 5 });
       this.audio.playSfx('land', { vol: 0.25, pitch: 1.4, throttle: 90 });
     });
@@ -471,11 +1018,290 @@ export class PlayScene {
     const a = this.player.pendingAttack;
     if (!a) return;
     this.player.pendingAttack = null;
-    this.shots.spawn({
-      kind: 'bolt', x: a.x, y: a.y, vx: a.vx, vy: a.vy,
-      r: 5, damage: PLAYER.BOLT_DMG, friendly: true, umbra: a.umbra,
-      life: 1.7, scale: 1.1, spin: 0,
-    });
+    let vy = a.vy;
+    // Aim Assist (Settings): bend the bolt toward the nearest foe in front of
+    // the player. It only adjusts the launch angle; it never homing-tracks.
+    if (this.settings.aimAssist) {
+      const dir = Math.sign(a.vx) || this.player.facing;
+      let best = null, bestD = 230 * 230;
+      const consider = (e) => {
+        if (!e || e.dead) return;
+        const dx = e.x - a.x, dy = e.y - a.y;
+        if (Math.sign(dx) !== dir || Math.abs(dy) > 90) return;
+        const d = dx * dx + dy * dy;
+        if (d < bestD) { bestD = d; best = { dx, dy }; }
+      };
+      for (const e of this.enemies) consider(e);
+      consider(this.boss);
+      if (best) vy = clamp((best.dy / Math.max(24, Math.abs(best.dx))) * Math.abs(a.vx), -150, 150);
+    }
+    const base = {
+      kind: 'bolt', x: a.x, y: a.y, vx: a.vx, vy,
+      r: 5 * (a.scale ? Math.sqrt(a.scale) : 1),
+      damage: a.damage ?? PLAYER.BOLT_DMG, friendly: true, umbra: a.umbra,
+      life: 1.7, scale: a.scale ?? 1.1, spin: 0,
+      crit: !!a.crit, element: a.element || null,
+      status: a.status || null, statusDuration: a.statusDuration || 0,
+      explosiveRadius: a.explosiveRadius || 0,
+      pierce: !!a.pierce, armourPierce: !!a.pierce,
+      homingRate: a.homingRate || 0, source: a.source || 'bolt',
+    };
+    this.shots.spawn(base);
+    // split_bolt: two angled companions at reduced damage.
+    if (a.split > 0) {
+      const speed = Math.hypot(a.vx, vy) || 1;
+      const ang = Math.atan2(vy, a.vx);
+      for (const da of [-0.16, 0.16]) {
+        this.shots.spawn({
+          ...base,
+          vx: Math.cos(ang + da) * speed, vy: Math.sin(ang + da) * speed,
+          damage: Math.max(1, base.damage - 1), scale: base.scale * 0.8,
+          explosiveRadius: 0,
+        });
+      }
+    }
+  }
+
+  /**
+   * Consume player.pendingEffects every frame. The Player already applies
+   * direct damage for area abilities (nova/whirlwind/elemental/ultimate);
+   * those events are visual/status here. Clone, chain extras, meteors,
+   * reflect and status are fully executed by the scene.
+   */
+  _consumeEffects() {
+    const effects = this.player?.pendingEffects;
+    if (!effects || !effects.length) return;
+    const queue = effects.splice(0, effects.length);
+    for (const ev of queue) {
+      switch (ev.type) {
+        case 'areaDamage': {
+          this.fxRings.push({
+            x: ev.x ?? this.player.x, y: ev.y ?? this.player.y,
+            r: ev.radius || 70, t: 0, dur: 0.4,
+            color: STATUS_COLORS[ev.status] || (ev.element === 'ice' ? '#9ff3ff' : '#ffb347'),
+          });
+          break;
+        }
+        case 'chainLightning': this._chainLightning(ev); break;
+        case 'spawnClone': {
+          this.pendingStrikes.push({
+            kind: 'clone', t: ev.delay ?? 0.35, x: ev.x, y: ev.y,
+            facing: ev.facing || 1, damage: ev.damage || 2, radius: ev.radius || 46,
+          });
+          this.particles.emit('shadow', ev.x, ev.y, { count: 12 });
+          break;
+        }
+        case 'meteorRain': {
+          const count = ev.count || 9;
+          for (let i = 0; i < count; i++) {
+            const target = this.enemies.filter((e) => !e.dead)[i % Math.max(1, this.enemies.filter((e) => !e.dead).length)];
+            const tx = target ? target.x + (Math.random() * 40 - 20)
+              : ev.x + (Math.random() * 2 - 1) * (ev.radius || 150);
+            const ty = target ? target.y : ev.y;
+            this.pendingStrikes.push({
+              kind: 'meteor', t: 0.25 + i * 0.14, x: tx, y: ty,
+              damage: ev.damage || 3, radius: 44,
+            });
+          }
+          this.banner = { text: isArabic(this.lang) ? 'مطر الشهب!' : 'Meteor Rain!', t: 0, dur: 1.6, big: true };
+          break;
+        }
+        case 'slowTime': {
+          this.slowFxT = ev.duration || 3;
+          this.fxRings.push({ x: this.player.x, y: this.player.y, r: 120, t: 0, dur: 0.6, color: '#9ff3ff' });
+          this.audio.playSfx('nova', { vol: 0.5, pitch: 0.5 });
+          break;
+        }
+        case 'status': {
+          // Targeted (onAbilityHit) or radial (storm dash trail).
+          if (ev.target && !ev.target.dead) {
+            this._applyStatus(ev.target, ev.status, ev.duration, ev);
+          } else {
+            for (const e of this.enemies) {
+              if (e.dead) continue;
+              if (Math.hypot(e.x - (ev.x ?? this.player.x), e.y - (ev.y ?? this.player.y)) <= 76) {
+                this._applyStatus(e, ev.status, ev.duration, ev);
+              }
+            }
+            if (this.boss && !this.boss.dead
+                && Math.hypot(this.boss.x - this.player.x, this.boss.y - this.player.y) <= 110) {
+              this._applyStatus(this.boss, ev.status, ev.duration, ev);
+            }
+          }
+          break;
+        }
+        case 'reflectDamage': {
+          // Thorns/magma/frost: strike the nearest foe, apply its status.
+          let nearest = null, bestD = 110 * 110;
+          for (const e of this.enemies) {
+            if (e.dead) continue;
+            const d = (e.x - this.player.x) ** 2 + (e.y - this.player.y) ** 2;
+            if (d < bestD) { bestD = d; nearest = e; }
+          }
+          const bossNear = this.boss && !this.boss.dead
+            && Math.hypot(this.boss.x - this.player.x, this.boss.y - this.player.y) <= 130;
+          if (ev.damage > 0 && nearest) {
+            this.damageEnemy(nearest, ev.damage, {
+              source: 'reflect', pierce: true, element: ev.element,
+              status: ev.status, statusDuration: 2, slow: ev.slow,
+              kb: Math.sign(nearest.x - this.player.x) * 180,
+            });
+          } else if (ev.damage > 0 && bossNear) {
+            this.damageBoss(ev.damage, { source: 'reflect', pierce: true, element: ev.element, status: ev.status, statusDuration: 2 });
+          } else if (ev.status && nearest) {
+            this._applyStatus(nearest, ev.status, 2, ev);
+          } else if (ev.status && bossNear) {
+            this._applyStatus(this.boss, ev.status, 2, ev);
+          }
+          this.fxRings.push({ x: this.player.x, y: this.player.y, r: 34, t: 0, dur: 0.3, color: '#ffd79a' });
+          break;
+        }
+        case 'parry': {
+          this.fxRings.push({ x: ev.x, y: ev.y, r: 40, t: 0, dur: 0.35, color: '#fff6dd' });
+          this.hitStop(0.05);
+          this.floatTexts.push({ x: ev.x, y: ev.y - 26, text: isArabic(this.lang) ? 'صدّ!' : 'Parry!', t: 0, color: '#fff6dd' });
+          break;
+        }
+        case 'parryStart': {
+          this.fxRings.push({ x: ev.x, y: ev.y, r: 24, t: 0, dur: 0.24, color: '#9ff3ff' });
+          break;
+        }
+        case 'shieldBreak': {
+          this.fxRings.push({ x: ev.x, y: ev.y, r: 32, t: 0, dur: 0.35, color: '#ffb347' });
+          break;
+        }
+        case 'revive': {
+          this.fxRings.push({ x: ev.x, y: ev.y, r: 90, t: 0, dur: 0.6, color: '#ff8a3d' });
+          this.cam.flashScreen('#ffd79a', 0.45, 2);
+          this.banner = {
+            text: ev.ability === 'phoenix_rebirth'
+              ? (isArabic(this.lang) ? 'بعث العنقاء!' : 'Phoenix Rebirth!')
+              : (isArabic(this.lang) ? 'نَفَس ثانٍ!' : 'Second Wind!'),
+            t: 0, dur: 2.0, big: true,
+          };
+          break;
+        }
+        case 'ultimate': {
+          this.fxRings.push({ x: ev.x, y: ev.y, r: 150, t: 0, dur: 0.6, color: '#fff3cf' });
+          this.cam.addTrauma(0.3);
+          break;
+        }
+        case 'blink': {
+          this.fxLines.push({ x1: ev.fromX, y1: ev.fromY, x2: ev.x, y2: ev.y, t: 0, dur: 0.3, color: '#b08cff' });
+          this.particles.emit('shadow', ev.fromX, ev.fromY, { count: 14 });
+          this.particles.emit('shadow', ev.x, ev.y, { count: 14 });
+          break;
+        }
+        case 'grapple': {
+          this.fxLines.push({ x1: ev.x, y1: ev.y, x2: ev.anchorX, y2: ev.anchorY, t: 0, dur: 0.35, color: '#ffd79a' });
+          this.audio.playSfx('dash', { vol: 0.5, pitch: 1.4 });
+          break;
+        }
+        case 'shadowStep': {
+          this.particles.emit('shadow', this.player.x, this.player.y, { count: 10 });
+          break;
+        }
+        case 'spawnProjectiles': {
+          for (const shot of ev.shots || []) {
+            this.shots.spawn({ kind: 'bolt', friendly: true, life: 1.7, ...shot });
+          }
+          break;
+        }
+        case 'heal': {
+          // Lifesteal/regen already applied by the player/abilities layer.
+          this.particles.emit('heal', ev.x ?? this.player.x, ev.y ?? this.player.y, { count: 12 });
+          this.floatTexts.push({ x: this.player.x, y: this.player.y - 28, text: `+${ev.amount || 1} ♥`, t: 0, color: '#7ee787' });
+          break;
+        }
+        case 'reward': {
+          // Motes/xp already granted centrally in damageEnemy; visual only.
+          this.particles.emit('motes', ev.x ?? this.player.x, ev.y ?? this.player.y, { count: 5 });
+          break;
+        }
+        default: break; // ledgeMantle etc.: player-side movement, no scene work
+      }
+    }
+  }
+
+  /** Chain lightning: the player already struck the nearest foe; arc onward. */
+  _chainLightning(ev) {
+    const chains = Math.max(1, ev.chains || 4);
+    const range = ev.range || 170;
+    const hit = new Set();
+    let from = { x: ev.x, y: ev.y };
+    // First arc: player -> nearest (already damaged by the player).
+    let nearest = null, bestD = range * range;
+    for (const e of this.enemies) {
+      if (e.dead) continue;
+      const d = (e.x - from.x) ** 2 + (e.y - from.y) ** 2;
+      if (d < bestD) { bestD = d; nearest = e; }
+    }
+    if (nearest) {
+      hit.add(nearest);
+      this.fxLines.push({ x1: from.x, y1: from.y, x2: nearest.x, y2: nearest.y, t: 0, dur: 0.28, color: '#ffe9a8', jagged: true });
+      from = nearest;
+    } else if (this.boss && !this.boss.dead) {
+      this.fxLines.push({ x1: from.x, y1: from.y, x2: this.boss.x, y2: this.boss.y, t: 0, dur: 0.28, color: '#ffe9a8', jagged: true });
+      this.damageBoss(ev.damage || 2, { source: 'chain', pierce: true, element: 'lightning', status: 'shock', statusDuration: 1.2 });
+      return;
+    } else {
+      this.fxRings.push({ x: ev.x, y: ev.y, r: 60, t: 0, dur: 0.3, color: '#ffe9a8' });
+      return;
+    }
+    for (let i = 1; i < chains; i++) {
+      let next = null, nd = range * range;
+      for (const e of this.enemies) {
+        if (e.dead || hit.has(e)) continue;
+        const d = (e.x - from.x) ** 2 + (e.y - from.y) ** 2;
+        if (d < nd) { nd = d; next = e; }
+      }
+      if (!next) break;
+      hit.add(next);
+      this.fxLines.push({ x1: from.x, y1: from.y, x2: next.x, y2: next.y, t: 0, dur: 0.28, color: '#ffe9a8', jagged: true });
+      this.damageEnemy(next, ev.damage || 2, {
+        source: 'chain', pierce: true, element: 'lightning',
+        status: 'shock', statusDuration: 1.2,
+      });
+      from = next;
+    }
+    this.audio.playSfx('nova', { vol: 0.6, pitch: 1.6 });
+  }
+
+  /** Delayed clone strikes and telegraphed meteors. */
+  _updatePendingStrikes(dt) {
+    for (let i = this.pendingStrikes.length - 1; i >= 0; i--) {
+      const st = this.pendingStrikes[i];
+      st.t -= dt;
+      if (st.t > 0) continue;
+      this.pendingStrikes.splice(i, 1);
+      if (st.kind === 'meteor') {
+        this.particles.emit('explode', st.x, st.y, { count: 22, speedScale: 1.1 });
+        this.fxRings.push({ x: st.x, y: st.y, r: st.radius, t: 0, dur: 0.35, color: '#ff8a3d' });
+        this.audio.playSfx('explode', { vol: 0.55, pitch: 0.9, throttle: 70 });
+        this.cam.addTrauma(0.22);
+      } else {
+        this.particles.emit('shadow', st.x, st.y, { count: 16 });
+        this.fxRings.push({ x: st.x, y: st.y, r: st.radius, t: 0, dur: 0.35, color: '#b08cff' });
+        this.audio.playSfx('dash', { vol: 0.6, pitch: 1.3 });
+      }
+      for (const e of [...this.enemies]) {
+        if (e.dead) continue;
+        if (Math.hypot(e.x - st.x, e.y - st.y) <= st.radius) {
+          this.damageEnemy(e, st.damage, {
+            source: st.kind === 'meteor' ? 'meteor_rain' : 'clone_strike',
+            pierce: true, kb: Math.sign(e.x - st.x) * 220,
+            element: st.kind === 'meteor' ? 'fire' : 'shadow',
+            status: st.kind === 'meteor' ? 'burn' : null, statusDuration: 2,
+          });
+        }
+      }
+      if (this.boss && !this.boss.dead
+          && Math.hypot(this.boss.x - st.x, this.boss.y - st.y) <= st.radius + 34) {
+        this.damageBoss(st.damage, {
+          source: st.kind === 'meteor' ? 'meteor_rain' : 'clone_strike', pierce: true,
+        });
+      }
+    }
   }
 
   _combatLevel() {
@@ -489,12 +1315,23 @@ export class PlayScene {
   }
 
   _updateProps(dt) {
+    if (this.player.dead) return;
     const p = this.player;
     this.lights.length = 0;
 
-    // Motes
+    // Motes (magnet_core pulls nearby motes toward Cindra)
+    const magnetR = p.abilityStats?.magnetRadius || 0;
     for (const m of this.props) {
       if (m.kind !== 'mote' || m.taken) continue;
+      if (magnetR > 0) {
+        const mdx = p.x - m.x, mdy = p.y - m.y;
+        const md = Math.hypot(mdx, mdy);
+        if (md > 4 && md < magnetR) {
+          const pull = Math.min(md, 260 * dt);
+          m.x += (mdx / md) * pull;
+          m.y += (mdy / md) * pull;
+        }
+      }
       const dx = m.x - p.x, dy = (m.y + Math.sin(this.t * 3 + m.seed * 6) * 2.4) - p.y;
       if (dx * dx + dy * dy < 17 * 17) {
         m.taken = true;
@@ -525,7 +1362,7 @@ export class PlayScene {
         this.player.heal(1);
         this.audio.playSfx('heal', { vol: 0.7 });
         this.particles.emit('heal', h.x, h.y, { count: 16 });
-        this.banner = { text: 'Ember restored', t: 0, dur: 1.6 };
+        this.banner = { text: this.tr('emberRestored'), t: 0, dur: 1.6 };
       }
     }
 
@@ -539,23 +1376,35 @@ export class PlayScene {
         this.audio.playSfx('secret', { vol: 0.85 });
         this.cam.flashScreen('#ffd79a', 0.22, 2.4);
         this.particles.emit('motes', c.x, c.y - 6, { count: 22 });
-        this.banner = { text: 'Hidden cache found', t: 0, dur: 2.2 };
-        this.save.addMotes(5);
+        this.banner = { text: this.tr('cacheFound'), t: 0, dur: 2.2 };
+        this.save.addMotes(Math.round(5 * (this.difficulty?.reward || 1)));
+        // Secret caches attune secret abilities at lifetime milestones.
+        const totalSecrets = Object.values(this.save.progress.secretsFound || {})
+          .reduce((a, n) => a + (Number(n) || 0), 0) + this.stageSecrets;
+        for (const [need, abilityId] of SECRET_ABILITY_MILESTONES) {
+          if (totalSecrets >= need) this._grantAbility(abilityId);
+        }
+        this._syncQuests();
       }
     }
 
-    // Checkpoints
+    // Checkpoints (fast_travel_attune widens the attune radius)
+    const attuneMul = p.abilityStats?.fastTravelRadiusMul || 1;
     for (const c of this.checkpoints) {
       this.lights.push({ x: c.x, y: c.y - 26, r: c.lit ? 56 : 20 });
-      if (!c.lit && Math.abs(c.x - p.x) < 16 && Math.abs(c.y - p.y) < 26) {
+      if (!c.lit && Math.abs(c.x - p.x) < 16 * attuneMul && Math.abs(c.y - p.y) < 26 * attuneMul) {
         c.lit = true;
+        this.player.heal(1);
+        this.player.addEmber(0.35);
         this.checkpointIndex = c.index;
         this.spawnPoint = { x: c.x, y: c.y };
         this.save.setCheckpoint(this.def.id, c.index);
+        if (typeof this.save.unlockFastTravel === 'function') this.save.unlockFastTravel(this.def.id);
+        if (typeof this.save.setFastTravel === 'function') this.save.setFastTravel(this.def.id);
         this.audio.playSfx('checkpoint', { vol: 0.8 });
         this.particles.emit('ember', c.x, c.y - 26, { count: 20 });
         this.cam.addTrauma(0.12);
-        this.banner = { text: 'Ember lit', t: 0, dur: 1.8 };
+        this.banner = { text: this.tr('emberLit'), t: 0, dur: 1.8 };
       }
     }
 
@@ -578,7 +1427,7 @@ export class PlayScene {
           this.cam.addTrauma(0.3);
           this.particles.emit('nova', this.orb.x, this.orb.y, { count: 40, speedScale: 1.2 });
           const info = this.game.abilityInfo(id);
-          this.banner = { text: info ? `${info.name} unlocked` : 'Power unlocked', t: 0, dur: 3.0, big: true };
+          this.banner = { text: this.tr('powerUnlocked', { name: isArabic(this.lang) ? (ABILITY_AR[id] || id) : (info ? info.name : 'Power') }), t: 0, dur: 3.0, big: true };
         }
       }
     }
@@ -594,22 +1443,33 @@ export class PlayScene {
   }
 
   _updateBossTrigger() {
-    if (!this.def.bossId || this.bossSpawned || !this.bossTrigger) return;
-    if (this.player.x < this.bossTrigger.x - 170) return;
+    if (this.bossSpawned || this.bossDefeated) return;
+    const trigger = this.def.bossId ? this.bossTrigger : this.regionBossTrigger;
+    if (!trigger) return;
+    if (this.player.x < trigger.x - 170) return;
     this.bossSpawned = true;
-    const K = BOSSES[this.def.bossId];
-    const tx = this.bossTrigger.x;
+    const K = this.def.bossId ? BOSSES[this.def.bossId] : REGION_BOSSES[this.regionBossId];
+    if (!K) { this.bossSpawned = false; return; }
+    const tx = trigger.x + 120;
     const col = Math.floor(tx / TILE);
-    const groundY = this.map.surfaceY(col, Math.floor(this.bossTrigger.y / TILE) - 3);
+    const groundY = this.map.surfaceY(col, Math.max(0, Math.floor(trigger.y / TILE) - 3));
     const pad = K.arenaPad;
     const arena = {
       left: clamp(tx - pad, 40, this.map.pxW - 40),
       right: clamp(tx + pad, 40, this.map.pxW - 40),
       groundY,
     };
-    const by = K.grounded ? groundY - 42 : groundY - 92;
-    this.boss = spawnBossForStage(this.def.biome, { x: tx, y: by, arena });
+    const by = K.grounded ? groundY - K.h / 2 : groundY - 92;
+    const bossInfo = {
+      x: tx, y: by, arena,
+      hpScale: this.difficulty ? this.difficulty.bossHp : 1,
+      dmgScale: this.difficulty ? this.difficulty.enemyDamage : 1,
+    };
+    this.boss = this.def.bossId
+      ? spawnBossForStage(this.def.biome, bossInfo)
+      : spawnRegionBoss(this.regionBossId, bossInfo);
     if (!this.boss) { this.bossSpawned = false; return; }
+    if (this.boss.speciesId) this._recordSeen(this.boss);
 
     this.camBoundsOverride = {
       x: arena.left - 40, y: Math.max(-60, groundY - 250),
@@ -739,10 +1599,10 @@ export class PlayScene {
     if (this.pauseMode === 'audio') return this._pauseAudioRows();
     if (this.pauseMode === 'settings') return this._pauseSettingsRows();
     return [
-      { label: 'Resume', action: () => { this.state = 'play'; } },
-      { label: 'Restart from Checkpoint', action: () => { this._respawn(); } },
+      { label: this.tr('resume'), action: () => { this.state = 'play'; } },
+      { label: this.tr('restartCheckpoint'), action: () => { this._respawn(); } },
       {
-        label: 'Restart Stage', action: () => {
+        label: this.tr('restartStage'), action: () => {
           this.checkpointIndex = -1; this._build();
           this.cam.setBounds(this.map.bounds);
           this.cam.snapTo(this.player.x, this.player.y);
@@ -750,26 +1610,56 @@ export class PlayScene {
           this.audio.playTheme(this.biome.music, { fade: 0.3 });
         },
       },
-      { label: 'Settings', action: () => { this.pauseMode = 'audio'; this.pauseIndex = 0; } },
-      { label: 'Gameplay Settings', action: () => { this.pauseMode = 'settings'; this.pauseIndex = 0; } },
-      { label: 'Return to Map', action: () => { this.game.go('menu', { screen: 'map' }); } },
+      { label: this.tr('audioSettings'), action: () => { this.pauseMode = 'audio'; this.pauseIndex = 0; } },
+      { label: this.tr('gameplaySettings'), action: () => { this.pauseMode = 'settings'; this.pauseIndex = 0; } },
+      this._fastTravelRow(),
+      { label: this.tr('returnToMap'), action: () => { this.game.go('menu', { screen: 'map' }); } },
     ];
   }
 
+  /** Fast travel between discovered stage points (pause menu). */
+  _fastTravelRow() {
+    const points = (this.save.progress.fastTravel?.unlocked || [])
+      .map((id) => this.game.levels.findIndex((l) => l.id === id))
+      .filter((i) => i >= 0);
+    const ar = isArabic(this.lang);
+    if (!points.length) {
+      return { label: ar ? 'السفر السريع (لا نقاط بعد)' : 'Fast travel (none yet)', action: () => {} };
+    }
+    this._fastTravelSel = clamp(this._fastTravelSel || 0, 0, points.length - 1);
+    const target = points[this._fastTravelSel];
+    const def = this.game.levels[target];
+    const name = ar && STAGE_AR[def.id] ? STAGE_AR[def.id].name : def.name;
+    return {
+      label: ar ? 'السفر السريع' : 'Fast travel',
+      kind: 'setting',
+      value: `${target + 1}. ${name}`,
+      adjust: (d) => {
+        this._fastTravelSel = (this._fastTravelSel + d + points.length) % points.length;
+      },
+      action: () => {
+        if (typeof this.save.setFastTravel === 'function') this.save.setFastTravel(def.id);
+        this.game.go('play', { index: target, checkpoint: -1 });
+      },
+    };
+  }
+
   _pauseSettingsRows() {
-    const toggle = (label, key) => ({ label, kind: 'setting', value: this.settings[key] ? 'On' : 'Off', adjust: () => this.save.setSetting(key, !this.settings[key]), action: () => this.save.setSetting(key, !this.settings[key]) });
-    const difficulty = { label: 'Difficulty', kind: 'setting', value: ['Story', 'Normal', 'Hard'][clamp(this.settings.difficulty ?? 1, 0, 2)], adjust: (d) => this.save.setSetting('difficulty', clamp((this.settings.difficulty ?? 1) + d, 0, 2)), action: () => this.save.setSetting('difficulty', ((this.settings.difficulty ?? 1) + 1) % 3) };
-    return [difficulty, toggle('Assist Mode', 'assistMode'), toggle('Reduced Flashes', 'reducedFlashes'), { label: 'Back', action: () => { this.pauseMode = 'root'; this.pauseIndex = 0; } }];
+    const toggle = (label, key) => ({ label, kind: 'setting', value: this.settings[key] ? this.tr('on') : this.tr('off'), adjust: () => this.save.setSetting(key, !this.settings[key]), action: () => this.save.setSetting(key, !this.settings[key]) });
+    const diffNames = [this.tr('diffStory'), this.tr('diffNormal'), this.tr('diffHard'),
+      isArabic(this.lang) ? 'كابوس' : 'Nightmare'];
+    const difficulty = { label: this.tr('difficulty'), kind: 'setting', value: diffNames[clamp(this.settings.difficulty ?? 1, 0, 3)], adjust: (d) => this.save.setSetting('difficulty', clamp((this.settings.difficulty ?? 1) + d, 0, 3)), action: () => this.save.setSetting('difficulty', ((this.settings.difficulty ?? 1) + 1) % 4) };
+    return [difficulty, toggle(this.tr('assistMode'), 'assistMode'), toggle(this.tr('reducedFlashes'), 'reducedFlashes'), { label: this.tr('back'), action: () => { this.pauseMode = 'root'; this.pauseIndex = 0; } }];
   }
 
   _pauseAudioRows() {
     const slider = (label, key) => ({ kind: 'slider', label, key, action: null });
     return [
-      slider('Master Volume', 'master'),
-      slider('Sound Effects', 'sfx'),
-      slider('Music', 'music'),
-      slider('Ambience', 'ambient'),
-      { label: 'Back', action: () => { this.pauseMode = 'root'; this.pauseIndex = 0; } },
+      slider(this.tr('masterVolume'), 'master'),
+      slider(this.tr('soundEffects'), 'sfx'),
+      slider(this.tr('music'), 'music'),
+      slider(this.tr('ambience'), 'ambient'),
+      { label: this.tr('back'), action: () => { this.pauseMode = 'root'; this.pauseIndex = 0; } },
     ];
   }
 
@@ -790,10 +1680,25 @@ export class PlayScene {
     this._drawWater(ctx);
     this._drawObjects(ctx);
     this._drawEnemies(ctx);
-    if (this.boss) Art.drawBoss(ctx, this.boss, this.t);
+    if (this.boss) this._drawBoss(ctx);
     this.shots.draw(ctx, cam, this.t);
+    this._drawFx(ctx);
     Art.drawCindra(ctx, this.player, this.t);
     this.particles.draw(ctx, cam);
+    for (const d of this.damageNumbers) {
+      const a = clamp01(1 - d.t / d.dur);
+      text(ctx, d.crit ? `${d.amount}!` : String(d.amount), d.x, d.y, {
+        size: d.crit ? 17 : d.amount >= 3 ? 15 : 12, align: 'center', alpha: a,
+        color: d.crit ? '#ffe9a8' : d.umbra ? UI.violet : d.pierce ? '#fff6dd' : UI.ember,
+        weight: 800, font: UI.mono, glow: d.crit ? 10 : 6,
+      });
+    }
+    for (const f of this.floatTexts) {
+      text(ctx, f.text, f.x, f.y, {
+        size: 11, align: 'center', alpha: clamp01(1 - f.t / 1.4),
+        color: f.color || UI.ember, weight: 700, glow: 6,
+      });
+    }
     ctx.restore();
 
     // --- foreground weather + grade (screen space)
@@ -892,9 +1797,145 @@ export class PlayScene {
 
   _drawEnemies(ctx) {
     for (const e of this.enemies) {
-      const pad = e.h;
+      const pad = Math.max(e.w, e.h);
       if (!this.cam.isVisible(e.x - pad, e.y - pad, pad * 2, pad * 2, 40)) continue;
-      Art.drawEnemy(ctx, e, this.t);
+      // Bestiary species render through their procedural body renderer;
+      // authored kinds fall back to art.js inside drawBestiaryEnemy.
+      drawBestiaryEnemy(ctx, e, this.t);
+      // Status tint pips above the foe.
+      if (e._status && !e.dead) {
+        let i = 0;
+        for (const name of Object.keys(e._status)) {
+          ctx.save();
+          ctx.fillStyle = STATUS_COLORS[name] || '#fff';
+          ctx.beginPath();
+          ctx.arc(e.x - 8 + i * 8, e.y - e.h / 2 - 7, 2.6, 0, TAU);
+          ctx.fill();
+          ctx.restore();
+          i++;
+        }
+      }
+    }
+  }
+
+  _drawBoss(ctx) {
+    const b = this.boss;
+    if (!b.regionBoss) { Art.drawBoss(ctx, b, this.t); return; }
+    // Region guardian: legendary species body, enlarged, with an aura ring.
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const pulse = 0.5 + 0.5 * Math.sin(this.t * 3);
+    ctx.strokeStyle = b.K.deathColor;
+    ctx.globalAlpha = 0.25 + pulse * 0.2;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(b.x, b.y + b.h / 2 - 2, b.w * 0.85, 9, 0, 0, TAU);
+    ctx.stroke();
+    ctx.restore();
+    // Sniper telegraph line.
+    if (b.state === 'snipe' && b._snipeAim) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,90,110,0.55)';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.moveTo(b.x, b.y - 4);
+      ctx.lineTo(b._snipeAim.x, b._snipeAim.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.translate(b.x, b.y);
+    ctx.scale(1.75, 1.75);
+    ctx.translate(-b.x, -b.y);
+    drawBestiaryEnemy(ctx, b, this.t);
+    ctx.restore();
+  }
+
+  /** Ability fx: rings, lightning/grapple lines, strike telegraphs. */
+  _drawFx(ctx) {
+    for (const r of this.fxRings) {
+      const k = clamp01(r.t / r.dur);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = (1 - k) * 0.8;
+      ctx.strokeStyle = r.color;
+      ctx.lineWidth = 2.5 * (1 - k) + 0.5;
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, Math.max(2, r.r * (0.35 + 0.65 * k)), 0, TAU);
+      ctx.stroke();
+      ctx.restore();
+    }
+    for (const l of this.fxLines) {
+      const k = clamp01(l.t / l.dur);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = (1 - k) * 0.95;
+      ctx.strokeStyle = l.color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(l.x1, l.y1);
+      if (l.jagged) {
+        const segs = 5;
+        for (let i = 1; i < segs; i++) {
+          const t = i / segs;
+          const jx = (Math.sin(i * 37.7 + l.x1) * 9);
+          const jy = (Math.cos(i * 53.3 + l.y1) * 9);
+          ctx.lineTo(l.x1 + (l.x2 - l.x1) * t + jx, l.y1 + (l.y2 - l.y1) * t + jy);
+        }
+      }
+      ctx.lineTo(l.x2, l.y2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    // Pending strike telegraphs (clone ghost / meteor target).
+    for (const st of this.pendingStrikes) {
+      ctx.save();
+      if (st.kind === 'meteor') {
+        ctx.strokeStyle = 'rgba(255,138,61,0.8)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.ellipse(st.x, st.y + 8, st.radius * 0.8, 10, 0, 0, TAU);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(255,200,120,0.9)';
+        ctx.beginPath();
+        ctx.arc(st.x + 30 * st.t, st.y - 90 * st.t - 20, 5, 0, TAU);
+        ctx.fill();
+      } else {
+        ctx.globalAlpha = 0.45 + 0.3 * Math.sin(this.t * 14);
+        ctx.strokeStyle = '#b08cff';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.ellipse(st.x, st.y + 14, 16, 5, 0, 0, TAU);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(138,108,255,0.5)';
+        ctx.beginPath();
+        ctx.ellipse(st.x, st.y - 4, 8, 15, 0, 0, TAU);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    // Secret-sense beacon on nearby caches.
+    const secretR = Math.max(
+      this.player?.abilityStats?.secretRadius || 0,
+      this.player?.abilityStats?.treasureRadius || 0);
+    if (secretR > 0) {
+      for (const c of this.caches) {
+        if (c.opened) continue;
+        const d = Math.hypot(c.x - this.player.x, c.y - this.player.y);
+        if (d > secretR) continue;
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = 0.35 + 0.35 * Math.sin(this.t * 5);
+        ctx.strokeStyle = '#c39cff';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, 18 + 4 * Math.sin(this.t * 5), 0, TAU);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
   }
 
@@ -902,7 +1943,9 @@ export class PlayScene {
     const d = this.darkness;
     if (d <= 0.003) return;
     const p = this.cam.worldToScreen(this.player.x, this.player.y);
-    const R = 165;
+    const lightMul = (this.player.abilityStats?.lightRadiusMul || 1)
+      * (this._equipped().trinket === 'lantern' ? 1.3 : 1);
+    const R = 165 * lightMul;
     const g = ctx.createRadialGradient(p.x, p.y, R * 0.22, p.x, p.y, R);
     g.addColorStop(0, 'rgba(4,3,10,0)');
     g.addColorStop(0.62, `rgba(4,3,10,${0.42 * d})`);
@@ -910,10 +1953,12 @@ export class PlayScene {
     ctx.save();
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, VW, VH);
+    if ((this.settings.bloomQuality ?? 2) === 0) { ctx.restore(); return; }
     ctx.globalCompositeOperation = 'lighter';
     for (const b of this.props) {
       if (b.kind !== 'bloom') continue;
       const s = this.cam.worldToScreen(b.x, b.y - 8);
+      if (s.x < -70 || s.x > VW + 70 || s.y < -70 || s.y > VH + 70) continue;
       const rg = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, 60);
       rg.addColorStop(0, `rgba(150,230,220,${0.16 * d})`);
       rg.addColorStop(1, 'rgba(90,200,190,0)');
@@ -943,10 +1988,11 @@ export class PlayScene {
     }
 
     // --- ember bar
-    text(ctx, 'EMBER', 18, 40, { size: 7.5, color: UI.dim, letter: 1.6, weight: 700 });
+    text(ctx, this.tr('ember'), 18, 40, { size: 7.5, color: UI.dim, letter: 1.6, weight: 700 });
+    const denied = this.emberFlashT > 0 && Math.sin(this.t * 40) > 0;
     bar(ctx, 52, 37, 96, 5, p.ember01, {
-      fill: p.mode === 'umbra' ? '#8a6cff' : '#ffb347',
-      glow: 6, track: 'rgba(255,255,255,0.10)',
+      fill: denied ? '#ff5a6e' : p.mode === 'umbra' ? '#8a6cff' : '#ffb347',
+      glow: denied ? 10 : 6, track: 'rgba(255,255,255,0.10)',
     });
     if (p.mode === 'umbra') {
       text(ctx, 'UMBRA', 156, 39, { size: 8, color: UI.violet, weight: 800, letter: 1.2, glow: 6, glowColor: UI.violet });
@@ -958,20 +2004,34 @@ export class PlayScene {
     Art.drawAbilityIcon(ctx, 'mote', VW - 20 - ctx.measureText(`${this.stageMotes}/${target}`).width - 30, 20, 12, true);
 
     // --- stage label
-    text(ctx, `STAGE ${this.def.index + 1}`, VW / 2, 16, { size: 8, align: 'center', color: UI.faint, letter: 2.4, weight: 700 });
-    text(ctx, this.def.name.toUpperCase(), VW / 2, 27, { size: 10, align: 'center', color: UI.dim, letter: 1.4, weight: 600 });
+    text(ctx, `${this.tr('stage')} ${this.def.index + 1}`, VW / 2, 16, { size: 8, align: 'center', color: UI.faint, letter: 2.4, weight: 700 });
+    text(ctx, isArabic(this.lang) ? this.stageName() : this.def.name.toUpperCase(), VW / 2, 27, { size: 10, align: 'center', color: UI.dim, letter: 1.4, weight: 600 });
 
-    // --- ability strip
+    // --- ability strip (core five) + total owned count
     const abil = ABILITY_ORDER;
     for (let i = 0; i < abil.length; i++) {
       const id = abil[i];
       const owned = p.has(id);
       Art.drawAbilityIcon(ctx, id, 22 + i * 22, VH - 22, 15, owned);
     }
+    text(ctx, `✦ ${p.abilities.size}/${ABILITY_DEFS.length}`, 22 + abil.length * 22 + 6, VH - 22, {
+      size: 9, color: UI.dim, weight: 700, font: UI.mono, baseline: 'middle',
+    });
+    // Shield charges + time-slow indicator.
+    if ((p.shield || 0) > 0) {
+      for (let i = 0; i < p.shield; i++) {
+        Art.drawAbilityIcon(ctx, 'shield', 18 + p.maxHp * 17 + 8 + i * 15, 20, 13, true);
+      }
+    }
+    if ((p.timeScale ?? 1) < 1 || this.slowFxT > 0) {
+      text(ctx, isArabic(this.lang) ? 'زمن بطيء' : 'SLOW TIME', VW / 2, 44, {
+        size: 9, align: 'center', color: UI.lumen, weight: 800, letter: 1.6, glow: 8,
+      });
+    }
 
     // --- secrets found
     if (this.def.secrets) {
-      text(ctx, `SECRETS ${this.stageSecrets}/${this.def.secrets}`, VW - 20, VH - 22, {
+      text(ctx, `${this.tr('secrets')} ${this.stageSecrets}/${this.def.secrets}`, VW - 20, VH - 22, {
         size: 9, align: 'right', color: this.stageSecrets >= this.def.secrets ? UI.good : UI.dim,
         letter: 1.2, weight: 700, font: UI.mono,
       });
@@ -991,7 +2051,7 @@ export class PlayScene {
     if (this.hintT > 0 && this.def.hint && this.state === 'play') {
       const a = clamp01(this.hintT > 1.5 ? 1 : this.hintT / 1.5);
       panel(ctx, VW / 2 - 190, VH - 74, 380, 26, { r: 13, fill: 'rgba(5,6,12,0.55)', border: 'rgba(159,243,255,0.14)', alpha: a });
-      text(ctx, this.def.hint, VW / 2, VH - 61, { size: 10, align: 'center', color: UI.text, alpha: a });
+      text(ctx, isArabic(this.lang) && STAGE_AR[this.def.id] ? STAGE_AR[this.def.id].hint : this.def.hint, VW / 2, VH - 61, { size: 10, align: 'center', color: UI.text, alpha: a });
     }
 
     // --- expanded map overlay
@@ -1027,20 +2087,20 @@ export class PlayScene {
     const cellH = (h - pad * 2 - 10) / this.map.h;
     ctx.save();
     panel(ctx, x, y, w, h, { r: 8, fill: expanded ? 'rgba(5,7,15,0.96)' : 'rgba(5,7,15,0.76)', border: 'rgba(159,243,255,0.24)' });
-    text(ctx, expanded ? 'AREA MAP' : 'MAP', x + 9, y + 11, { size: expanded ? 9 : 7, color: UI.faint, letter: 1.4, weight: 700 });
+    text(ctx, expanded ? this.tr('areaMap') : this.tr('map'), x + 9, y + 11, { size: expanded ? 9 : 7, color: UI.faint, letter: 1.4, weight: 700 });
     const ox = x + pad, oy = y + pad + (expanded ? 8 : 7);
     const mapW = w - pad * 2, mapH = h - pad * 2 - 10;
-    for (let cy = 0; cy < this.map.h; cy++) {
-      for (let cx = 0; cx < this.map.w; cx++) {
-        const ch = this.map.grid[cy][cx];
-        if (ch === ' ' || ch === '.') continue;
-        ctx.fillStyle = ch === '^' || ch === 'v' ? 'rgba(255,105,120,0.85)' :
-          ch === '=' ? 'rgba(159,243,255,0.72)' :
-          ch === '~' ? 'rgba(70,150,210,0.65)' :
-          ch === ':' ? 'rgba(190,150,100,0.72)' : 'rgba(165,177,205,0.7)';
-        ctx.fillRect(ox + cx * cellW, oy + cy * cellH, Math.max(1, cellW * 0.86), Math.max(1, cellH * 0.78));
-      }
+    // Static terrain is pre-rendered once per size (thousands of cells would
+    // otherwise be repainted every frame); only markers move per frame.
+    const cacheKey = expanded ? 'big' : 'small';
+    if (!this._miniCache) this._miniCache = {};
+    let layer = this._miniCache[cacheKey];
+    if (!layer) {
+      layer = this._renderMiniLayer(mapW, mapH, cellW, cellH);
+      this._miniCache[cacheKey] = layer;
     }
+    if (layer) ctx.drawImage(layer, ox, oy);
+    else this._paintMiniCells(ctx, ox, oy, cellW, cellH);
     const px = ox + (this.player.x / (this.map.w * TILE)) * mapW;
     const py = oy + (this.player.y / (this.map.h * TILE)) * mapH;
     const mark = (wx, wy, color, radius = 1.7) => {
@@ -1050,7 +2110,12 @@ export class PlayScene {
       ctx.beginPath(); ctx.arc(mx, my, radius, 0, TAU); ctx.fill();
     };
     for (const cp of this.checkpoints || []) mark(cp.x, cp.y, cp.lit ? '#8ff0c8' : '#e7d18c', expanded ? 3 : 1.5);
-    for (const cache of this.caches || []) if (!cache.opened) mark(cache.x, cache.y, '#c39cff', expanded ? 2.8 : 1.3);
+    const showCaches = expanded || this.player?.abilityStats?.mapReveal
+      || (this.player?.abilityStats?.secretRadius || 0) > 0
+      || (this.player?.abilityStats?.treasureRadius || 0) > 0;
+    if (showCaches) {
+      for (const cache of this.caches || []) if (!cache.opened) mark(cache.x, cache.y, '#c39cff', expanded ? 2.8 : 1.3);
+    }
     for (const enemy of this.enemies || []) if (!enemy.dead) mark(enemy.x, enemy.y, '#ff7185', expanded ? 2.6 : 1.2);
     if (this.orb && !this.orb.taken) mark(this.orb.x, this.orb.y, '#9ff3ff', expanded ? 3.2 : 1.6);
     if (this.portal) mark(this.portal.x, this.portal.y, '#ffd17d', expanded ? 3 : 1.5);
@@ -1068,8 +2133,35 @@ export class PlayScene {
     ctx.lineWidth = 1;
     ctx.strokeRect(vx, vy, Math.max(2, vw), Math.max(2, vh));
     if (!expanded) text(ctx, 'M', x + w - 10, y + 11, { size: 7, color: UI.dim, align: 'center' });
-    else text(ctx, 'M / TAB  CLOSE', x + w - 12, y + 11, { size: 7, color: UI.dim, align: 'right' });
+    else text(ctx, this.tr('mapClose'), x + w - 12, y + 11, { size: 7, color: UI.dim, align: 'right' });
     ctx.restore();
+  }
+
+  _paintMiniCells(ctx, ox, oy, cellW, cellH) {
+    for (let cy = 0; cy < this.map.h; cy++) {
+      for (let cx = 0; cx < this.map.w; cx++) {
+        const ch = this.map.grid[cy][cx];
+        if (ch === ' ' || ch === '.') continue;
+        ctx.fillStyle = ch === '^' || ch === 'v' ? 'rgba(255,105,120,0.85)' :
+          ch === '=' ? 'rgba(159,243,255,0.72)' :
+          ch === '~' ? 'rgba(70,150,210,0.65)' :
+          ch === ':' ? 'rgba(190,150,100,0.72)' : 'rgba(165,177,205,0.7)';
+        ctx.fillRect(ox + cx * cellW, oy + cy * cellH, Math.max(1, cellW * 0.86), Math.max(1, cellH * 0.78));
+      }
+    }
+  }
+
+  _renderMiniLayer(mapW, mapH, cellW, cellH) {
+    try {
+      if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.ceil(mapW));
+      c.height = Math.max(1, Math.ceil(mapH));
+      const g = c.getContext && c.getContext('2d');
+      if (!g) return null;
+      this._paintMiniCells(g, 0, 0, cellW, cellH);
+      return c;
+    } catch { return null; }
   }
 
   _drawPrompt(ctx) {
@@ -1077,17 +2169,15 @@ export class PlayScene {
     const p = this.player;
     let msg = null;
     if (this.portal && this.portal.active && Math.hypot(this.portal.x - p.x, this.portal.y - p.y) < 46) {
-      msg = 'Enter the portal';
+      msg = this.tr('enterPortal');
     } else if (this.orb && !this.orb.taken && Math.hypot(this.orb.x - p.x, this.orb.y - p.y) < 40) {
-      msg = 'Claim the Ember boon';
+      msg = this.tr('claimBoon');
     }
     if (!msg) return;
-    const w = ctx.measureText(msg).width;
+    // Portal and boon trigger on proximity, so the prompt is a label, not a
+    // key instruction.
     panel(ctx, VW / 2 - 74, 118, 148, 22, { r: 11, fill: 'rgba(5,6,12,0.6)', border: 'rgba(255,179,71,0.3)' });
-    let kx = VW / 2 - 74 + 12;
-    kx += keycap(ctx, 'E', kx, 122, { size: 9, minW: 16 }) + 8;
-    text(ctx, msg, kx, 129, { size: 11, color: UI.text });
-    void w;
+    text(ctx, msg, VW / 2, 129, { size: 11, align: 'center', color: UI.text });
   }
 
   /* ============================================================== overlays */
@@ -1102,14 +2192,14 @@ export class PlayScene {
     ctx.restore();
     const a = clamp01((this.stateT - 0.35) / 0.7) * clamp01((2.6 - this.stateT) / 0.6);
     if (a > 0.01) {
-      text(ctx, `STAGE ${this.def.index + 1} OF ${this.game.levels.length}`, VW / 2, VH / 2 - 22, {
+      text(ctx, this.tr('stageOf', { n: this.def.index + 1, total: this.game.levels.length }), VW / 2, VH / 2 - 22, {
         size: 10, align: 'center', color: UI.ember, letter: 4, weight: 700, alpha: a,
       });
-      title(ctx, this.def.name, VW / 2, VH / 2 + 2, { size: 30, sub: this.def.subtitle, glow: 16 });
+      title(ctx, this.stageName(), VW / 2, VH / 2 + 2, { size: 30, sub: isArabic(this.lang) ? null : this.def.subtitle, glow: 16 });
       ctx.globalAlpha = a;
       ctx.globalAlpha = 1;
     }
-    text(ctx, 'press any key to begin', VW / 2, VH - 22, { size: 8.5, align: 'center', color: UI.faint, letter: 1.6, alpha: 0.6 + 0.4 * Math.sin(this.t * 3) });
+    text(ctx, this.tr('pressBegin'), VW / 2, VH - 22, { size: 8.5, align: 'center', color: UI.faint, letter: 1.6, alpha: 0.6 + 0.4 * Math.sin(this.t * 3) });
   }
 
   _drawBossIntro(ctx) {
@@ -1136,13 +2226,15 @@ export class PlayScene {
     ctx.fillStyle = 'rgba(3,4,9,0.66)';
     ctx.fillRect(0, 0, VW, VH);
     ctx.restore();
-    panel(ctx, VW / 2 - 130, 82, 260, 218, { r: 12, fill: 'rgba(9,12,22,0.92)', border: 'rgba(159,243,255,0.18)' });
-    title(ctx, audioMode ? 'SETTINGS' : 'PAUSED', VW / 2, 114, { size: 20 });
     const rows = this._pauseRows();
-    const y0 = 150;
-    const gap = 28;
-    const hx = VW / 2 - 100;
-    const hw = 200;
+    const gap = rows.length > 6 ? 24 : 28;
+    const panelH = 96 + rows.length * gap;
+    const panelY = Math.max(28, (VH - panelH) / 2);
+    panel(ctx, VW / 2 - 140, panelY, 280, panelH, { r: 12, fill: 'rgba(9,12,22,0.92)', border: 'rgba(159,243,255,0.18)' });
+    title(ctx, audioMode ? this.tr('settingsTitle') : this.tr('paused'), VW / 2, panelY + 32, { size: 20 });
+    const y0 = panelY + 68;
+    const hx = VW / 2 - 118;
+    const hw = 236;
     for (let i = 0; i < rows.length; i++) {
       const y = y0 + i * gap;
       const sel = i === this.pauseIndex;
@@ -1163,11 +2255,14 @@ export class PlayScene {
         text(ctx, row.label, hx + 8, y, { size: 11.5, align: 'left', color: sel ? '#fff6dd' : UI.text, weight: sel ? 700 : 600 });
         bar(ctx, hx + 120, y - 3, 44, 6, v, { fill: UI.ember, glow: sel ? 6 : 2, track: 'rgba(255,255,255,0.10)' });
         text(ctx, String(Math.round(v * 100)), hx + hw - 8, y, { size: 11, align: 'right', color: sel ? UI.ember : UI.dim, weight: 700, font: UI.mono });
+      } else if (row.kind === 'setting') {
+        text(ctx, row.label, hx + 8, y, { size: 11.5, align: 'left', color: sel ? '#fff6dd' : UI.text, weight: sel ? 700 : 600 });
+        text(ctx, String(row.value ?? ''), hx + hw - 8, y, { size: 11.5, align: 'right', color: sel ? UI.ember : UI.dim, weight: 700 });
       } else {
         text(ctx, row.label, VW / 2, y, { size: 12.5, align: 'center', color: sel ? '#fff6dd' : UI.text, weight: sel ? 700 : 600, letter: 0.6 });
       }
     }
-    text(ctx, audioMode ? '← →  adjust  ·  ESC  back' : 'ENTER  select  ·  ESC  resume', VW / 2, 286, { size: 8.5, align: 'center', color: UI.faint, letter: 1.4 });
+    text(ctx, audioMode || this.pauseMode === 'settings' ? this.tr('hintPauseAdjust') : this.tr('hintPause'), VW / 2, panelY + panelH - 14, { size: 8.5, align: 'center', color: UI.faint, letter: 1.4 });
   }
 
   _drawDead(ctx) {
@@ -1177,11 +2272,11 @@ export class PlayScene {
     ctx.fillStyle = '#05060c';
     ctx.fillRect(0, 0, VW, VH);
     ctx.restore();
-    text(ctx, 'THE EMBER FADES', VW / 2, VH / 2 - 6, {
+    text(ctx, this.tr('emberFades'), VW / 2, VH / 2 - 6, {
       size: 22, align: 'center', color: UI.violet, weight: 300, letter: 4, alpha: a,
       glow: 14, glowColor: UI.violet,
     });
-    text(ctx, 'returning to the last lit flame…', VW / 2, VH / 2 + 22, {
+    text(ctx, this.tr('returningFlame'), VW / 2, VH / 2 + 22, {
       size: 9.5, align: 'center', color: UI.dim, letter: 1.4, alpha: a,
     });
   }
@@ -1197,25 +2292,25 @@ export class PlayScene {
     ctx.restore();
     const a = easeOutCubic(clamp01((this.stateT - 0.5) / 0.7));
     if (a <= 0.01) return;
-    title(ctx, 'STAGE CLEARED', VW / 2, 62, { size: 24, sub: this.def.name, glow: 16 });
+    title(ctx, this.tr('stageCleared'), VW / 2, 62, { size: 24, sub: this.stageName(), glow: 16 });
     const rows = [
-      ['Time', formatTime(r.timeMs), r.timeMs <= r.parMs ? `PAR ${formatTime(r.parMs)}` : `PAR ${formatTime(r.parMs)}`],
-      ['Ember Motes', `${r.motes} / ${this.def.targetMotes}`, ''],
-      ['Secrets', `${r.secrets} / ${r.secretsTotal}`, ''],
-      ['Foes Slain', `${r.enemiesSlain}`, ''],
-      ['Damage Taken', `${r.damageTaken}`, ''],
+      ['time', formatTime(r.timeMs), r.timeMs <= r.parMs ? `PAR ${formatTime(r.parMs)}` : `PAR ${formatTime(r.parMs)}`],
+      ['emberMotes', `${r.motes} / ${this.def.targetMotes}`, ''],
+      ['secrets', `${r.secrets} / ${r.secretsTotal}`, ''],
+      ['foesSlain', `${r.enemiesSlain}`, ''],
+      ['damageTaken', `${r.damageTaken}`, ''],
     ];
     const px = VW / 2 - 150;
     for (let i = 0; i < rows.length; i++) {
       const y = 118 + i * 26;
-      text(ctx, rows[i][0], px, y, { size: 11.5, color: UI.dim, weight: 600, alpha: a });
+      text(ctx, this.tr(rows[i][0]), px, y, { size: 11.5, color: UI.dim, weight: 600, alpha: a });
       text(ctx, rows[i][1], px + 300, y, { size: 12, align: 'right', color: UI.text, weight: 700, font: UI.mono, alpha: a });
       if (rows[i][2]) text(ctx, rows[i][2], px + 300, y + 11, { size: 7.5, align: 'right', color: UI.faint, font: UI.mono, alpha: a });
     }
     const earned = this.results.earned || [];
     if (earned.length) {
       const y = 262;
-      text(ctx, 'ACHIEVEMENT UNLOCKED', VW / 2, y, { size: 8, align: 'center', color: UI.faint, letter: 2.6, alpha: a });
+      text(ctx, this.tr('achievementUnlocked'), VW / 2, y, { size: 8, align: 'center', color: UI.faint, letter: 2.6, alpha: a });
       let x = VW / 2 - (earned.length * 150) / 2 + 75;
       for (const id of earned) {
         const info = this.game.achievementInfo(id);
@@ -1224,7 +2319,7 @@ export class PlayScene {
       }
     }
     const blink = 0.55 + 0.45 * Math.sin(this.t * 4);
-    const label = this.results.hasNext ? 'CONFIRM — next stage' : 'CONFIRM — return';
+    const label = this.results.hasNext ? this.tr('confirmNext') : this.tr('confirmReturn');
     text(ctx, label, VW / 2, VH - 26, { size: 10, align: 'center', color: UI.lumen, alpha: a * blink, letter: 1.6, weight: 700 });
   }
 }

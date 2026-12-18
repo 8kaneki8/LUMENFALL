@@ -240,7 +240,7 @@ or test framework is needed.
 npm test        # node tests/run-tests.mjs — exits non-zero on any failure
 ```
 
-The suite (227 assertions) covers, and currently passes, every one of these areas:
+The suite (311 assertions) covers, and currently passes, every one of these areas:
 
 - **util** — clamp/lerp/approach/damp/wrap, `formatTime`/`padNum`, easing endpoints,
   seeded RNG determinism + range.
@@ -265,6 +265,9 @@ The suite (227 assertions) covers, and currently passes, every one of these area
   encounter triggered.
 - **MenuScene** — every screen renders; map focus changes the biome; New Game runs the
   cinematic and launches stage 0; audio sliders persist.
+- **polish** — knockback direction, story-damage softening, wall slide/jump,
+  umbra bolt economy, difficulty HP scaling, Arabic i18n + RTL labels,
+  damage numbers respecting their setting.
 - **main** — the real entry point boots under a DOM stub: the whole module graph wires
   up, `window.LUMENFALL` is published, both scenes construct, and `boot()` completes
   without a fatal error.
@@ -320,3 +323,67 @@ achievement (`ascendant`) consume the list automatically.
   what makes the headless tests possible.
 - **Versioned, defensive saves.** Treats on-disk data as untrusted input; a schema bump
   never wipes a player's settings or progress.
+
+
+---
+
+## Expansion integration (53 stages · 432 species · 65 abilities · 15 bosses)
+
+How the expansion systems connect in real gameplay (all owned by
+`scenes/play.js`, the single world context):
+
+- **Species spawning** — region stages (`def.regionId`, indices 5..52) replace
+  every authored spawn point 1:1 with a bestiary species of that region
+  (`spawnSpeciesForRegion`, class matched to the authored kind; elites on
+  slot 4, a miniboss guard on slot 3). Authored stages keep their cast with
+  every third non-armoured/non-water foe swapped for a biome species.
+  Rendering goes through `drawBestiaryEnemy`; aggro/first-hit calls
+  `recordSeen`, kills call `recordKill`, both persisted in the unified
+  `progress.bestiaryProgress {seen,kills}` shape the menu reads. Kill rewards
+  (motes/xp) scale by dynamic difficulty, `moteMul`/`xpMul` and equipment.
+- **Abilities** — `save.progress.abilityLevels` is passed to `Player`;
+  `player.pendingEffects` is consumed every frame (clone strikes, chain
+  lightning arcs beyond the player's first target, telegraphed meteors,
+  status application, reflect damage, parry/shield/revive/ultimate/blink/
+  grapple visuals, slow-time). Area abilities already damage in `player.js`,
+  so their events are visual-only here — no double damage. `pendingAttack`
+  fields (crit/scale/explosiveRadius/pierce/split/homingRate/element/status)
+  are honoured by `entities/projectiles.js`; explosions call back into
+  `world.onProjectileExplode`. `player.onEnemyHit/onEnemyKilled` fire exactly
+  once per hit (scene fires them for projectile/clone/meteor/chain/reflect
+  sources; the player fires them for dash/nova/area sources).
+  `player.timeScale` scales enemies, boss and projectiles. `abilityStats`
+  drives mote magnet, darkness light radius, secret-sense beacons/minimap
+  cache markers, aggro range, fast-travel attune radius and reward multipliers.
+- **Status effects** — scene-owned (`_applyStatus/_tickStatus`): burn/poison
+  tick damage, freeze/shock slow enemy and boss update dt. Elemental weakness
+  match adds +1 damage (species weakness-source doubling stays in enemies.js).
+- **Dynamic difficulty** — `computeDynamicDifficulty` snapshot per stage build
+  scales enemy HP (spawn `hpScale`), speed (cloned `K`), heavy-hit contact
+  damage, boss HP/damage and all rewards, clamped to `DIFFICULTY_LIMITS`.
+  Difficulties: 0 story, 1 normal, 2 hard, 3 nightmare (menu + pause).
+  `awardProgressSkillPoints()` runs on load (`main.js`) and stage build;
+  it is delta-based, so points are granted exactly once.
+- **Region bosses** — `REGION_BOSSES` in `entities/bosses.js`: 12 guardians,
+  6 patterns (charger/spinner/leaper/caster/summoner/sniper), 3 HP phases,
+  legendary-species bodies drawn enlarged. They guard the exit portal of each
+  region's fourth stage (indices 8,12,…,52); the portal stays sealed until
+  the guardian falls. First kill grants the region ability + relic + skill
+  point; every kill grants scaled motes/xp. Summoners spawn real bestiary
+  minions through `world.spawnRegionMinion`.
+- **Unlock paths** — stage abilities on first clear, boss abilities from the
+  three original bosses, secret abilities at cache milestones (1/3/6/9/12/15),
+  skill abilities from the 3×10 skill tree. Menu skill purchases go through
+  `save.buySkillNode` (canonical `progress.skills {points,spent,unlocked}`);
+  legacy `skillState`/array/`equipped`/`grantedAbilities` shapes are migrated
+  in `sanitizeProfile`. Equipment (`progress.equipment {weapon,armor,trinket}`)
+  has real effects in play (void-cloak ward, bolt/nova charm accumulation,
+  lantern light, sigil motes, crown-shard boss damage).
+- **World systems** — biome weather (rain/snow/petals/ashfall/sparks) resolves
+  in `render/parallax.js` from region biome data; fast travel attunes on stage
+  entry/checkpoint lighting and launches from the world map or pause menu;
+  quests (`main/bestiary/region-bosses/kills/secrets`) and region lore are
+  written by play and read by the menu; first-clear region rewards
+  (`completionReward`) grant motes or relic shards.
+- **No music, ever** — `MUSIC_ENABLED = false` in `core/audio.js`; only SFX
+  and ambience play.

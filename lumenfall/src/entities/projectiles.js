@@ -18,6 +18,13 @@
  *   gravity               px/s^2 applied when set
  *   homing                { target, rate } gentle steering
  *   armourPierce          ignores armoured enemies (Bolt vs Stalker)
+ *   crit                  critical hit (damage already scaled by the player)
+ *   element/status        elemental tag + status effect applied on hit
+ *   statusDuration/slow   status lifetime / slow factor for freeze-like hits
+ *   explosiveRadius       on hit/tile impact, world.onProjectileExplode(p)
+ *                         applies area damage (charged bolt)
+ *   homingRate            friendly steering toward the nearest foe (px/s^2)
+ *   source                damage source tag routed to world.damageEnemy
  */
 
 const MAX_SHOTS = 260;
@@ -39,6 +46,8 @@ export class ProjectileSystem {
       life: 1, t: 0, friendly: true, umbra: false, color: null, damage: 1,
       pierce: false, gravity: 0, homing: null, armourPierce: false, spin: 0,
       warned: false, onExpire: null, hitSet: null,
+      crit: false, element: null, status: null, statusDuration: 0, slow: null,
+      explosiveRadius: 0, homingRate: 0, source: 'bolt',
     };
   }
 
@@ -78,6 +87,16 @@ export class ProjectileSystem {
     p.armourPierce = !!cfg.armourPierce;
     p.spin = cfg.spin || 0;
     p.onExpire = cfg.onExpire || null;
+    p.crit = !!cfg.crit;
+    p.element = cfg.element || null;
+    p.status = cfg.status || null;
+    p.statusDuration = cfg.statusDuration || 0;
+    p.slow = cfg.slow ?? null;
+    p.explosiveRadius = cfg.explosiveRadius || 0;
+    p.homingRate = cfg.homingRate || 0;
+    p.source = cfg.source || 'bolt';
+    // Piercing shots (incl. armour-piercing bolts) hit each foe once.
+    if (p.armourPierce && cfg.pierce) p.pierce = true;
     p.hitSet = p.pierce ? new Set() : null;
     return p;
   }
@@ -95,6 +114,27 @@ export class ProjectileSystem {
       p.life -= dt;
       if (p.life <= 0) { this._retire(p, world); continue; }
 
+      // Friendly homing (homing_bolt): steer toward the nearest live foe.
+      if (p.friendly && p.homingRate > 0) {
+        let target = null, bestD = 280 * 280;
+        const consider = (e) => {
+          if (!e || e.dead) return;
+          const dx = e.x - p.x, dy = e.y - p.y;
+          const d = dx * dx + dy * dy;
+          if (d < bestD) { bestD = d; target = e; }
+        };
+        for (const e of world.enemies || []) consider(e);
+        consider(world.boss);
+        if (target) {
+          const dx = target.x - p.x, dy = target.y - p.y;
+          const d = Math.hypot(dx, dy) || 1;
+          const sp = Math.hypot(p.vx, p.vy) || 1;
+          p.vx += (dx / d) * p.homingRate * dt;
+          p.vy += (dy / d) * p.homingRate * dt;
+          const ns = Math.hypot(p.vx, p.vy) || 1;
+          p.vx = (p.vx / ns) * sp; p.vy = (p.vy / ns) * sp;
+        }
+      }
       if (p.homing && p.homing.target) {
         const tg = p.homing.target;
         const dx = tg.x - p.x, dy = tg.y - p.y;
@@ -112,6 +152,7 @@ export class ProjectileSystem {
       // --- tile collision: solid terrain stops shots, water lets them pass
       const box = { x: p.x - p.r, y: p.y - p.r, w: p.r * 2, h: p.r * 2 };
       if (world.map.rectHitsSolid(box)) {
+        if (p.explosiveRadius > 0 && world.onProjectileExplode) world.onProjectileExplode(p);
         this._burst(p, world);
         continue;
       }
@@ -124,16 +165,27 @@ export class ProjectileSystem {
           if (p.hitSet && p.hitSet.has(e)) continue;
           if (circleHits(e, p)) {
             world.damageEnemy(e, p.damage, {
-              pierce: p.armourPierce, umbra: p.umbra, kb: Math.sign(p.vx) * 120, source: 'bolt',
+              pierce: p.armourPierce || p.pierce, umbra: p.umbra,
+              kb: Math.sign(p.vx) * 120, source: p.source,
+              crit: p.crit, element: p.element, status: p.status,
+              statusDuration: p.statusDuration, slow: p.slow,
             });
+            if (p.explosiveRadius > 0 && world.onProjectileExplode) world.onProjectileExplode(p, e);
             if (p.hitSet) { p.hitSet.add(e); }
             else consumed = true;
             break;
           }
         }
-        if (!consumed && world.boss && !world.boss.dead && circleHits(world.boss, p)) {
-          world.damageBoss(p.damage, { pierce: p.armourPierce, umbra: p.umbra, source: 'bolt' });
-          if (!p.pierce) consumed = true;
+        if (!consumed && world.boss && !world.boss.dead && circleHits(world.boss, p)
+            && !(p.hitSet && p.hitSet.has(world.boss))) {
+          world.damageBoss(p.damage, {
+            pierce: p.armourPierce || p.pierce, umbra: p.umbra, source: p.source,
+            crit: p.crit, element: p.element, status: p.status,
+            statusDuration: p.statusDuration, slow: p.slow,
+          });
+          if (p.explosiveRadius > 0 && world.onProjectileExplode) world.onProjectileExplode(p, world.boss);
+          if (p.hitSet) p.hitSet.add(world.boss);
+          else consumed = true;
         }
       } else if (!world.player.dead && !world.player.invuln) {
         if (circleHits(world.player, p)) {

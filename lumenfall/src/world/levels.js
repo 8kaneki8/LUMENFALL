@@ -1,6 +1,7 @@
 /**
  * LUMENFALL :: world/levels.js
  * Five hand-authored stages described as compact, data-driven operation lists.
+ * Twelve generated regions (world/regions.js) append 48 more stages after them.
  * A builder turns the ops into an ASCII tile grid (consumed by TileMap) plus a
  * structured object layer (enemies, props, platforms, hazards, triggers).
  *
@@ -18,6 +19,7 @@
  */
 
 import { TILE, ENEMY_LETTERS } from './tilemap.js';
+import { REGION_LEVELS } from './regions.js';
 import { RNG, clamp } from '../core/util.js';
 
 /* =============================================================== builder */
@@ -659,6 +661,16 @@ export const LEVELS = [
     },
   },
 ];
+
+/* ==================================================== region expansion */
+/*
+ * The five hand-authored stages above stay first and untouched. The twelve
+ * expansion regions (world/regions.js) append 48 generated stages after
+ * them (indices 5..52), so LEVELS remains the single list menu/play/save
+ * read. Region biomes, tile palettes and Arabic stage names are registered
+ * by regions.js on import.
+ */
+LEVELS.push(...REGION_LEVELS);
 
 /* ======================================================== runtime parsing */
 

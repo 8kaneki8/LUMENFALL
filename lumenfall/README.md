@@ -48,6 +48,7 @@ python -m http.server 8177     # Python 3
 | Move              | `A` / `D` or `←` / `→`            | Left stick     |
 | Look up / down    | `W` / `S` or `↑` / `↓`            | Left stick     |
 | Jump / Double jump| `Space` / `Z`                     | A              |
+| Wall slide / jump | Hold toward a wall, then `Space`  | Stick + A      |
 | Ember Bolt        | `J` / `X`                         | X / Y          |
 | Void Dash         | `K` / `C` / `Left Shift`          | B / RB         |
 | Lumen Nova        | `L` / `V`                         | Y              |
@@ -81,8 +82,40 @@ and toggles, Enter to confirm, Esc to go back).
   achievement system (10 achievements, including a hidden meta achievement).
 - **Assist Mode** (Settings) grants extra invulnerability frames and slows Ember drain.
 
+The interface is **Arabic-first with full RTL menus** (Settings ▸ Language switches
+between العربية and English; the choice is saved). Touch controls include Nova,
+pause and map buttons, and menu navigation works by touch in every overlay.
+
 Progress, settings, achievements and best times are **saved automatically** to
 `localStorage` under the `lumenfall.profile` key.
+
+### التوسعة الكبرى (Expansion — integrated into gameplay)
+
+- **53 مرحلة**: 5 مراحل أصلية + 48 مرحلة في 12 منطقة (الغابة المنسية، وادي الرماد،
+  المناجم الجوفاء، الأرض القرمزية، المملكة الغارقة، الكاتدرائية المتجمدة، المكتبة
+  الملعونة، عالم الظل، القلعة القديمة، الأعماق السحيقة، الحدائق الضائعة،
+  الإمبراطورية المكسورة)، لكل منطقة 4 مراحل وطقسها الخاص (مطر/ثلج/بتلات/شرر/رماد).
+- **432 نوع وحش** في الموسوعة: مراحل المناطق مأهولة بأنواع منطقتها فعلًا (رسم إجرائي،
+  سلوكيات ودفاعات وهجمات مختلفة، نقطة ضعف عنصرية). الرؤية عند التنبّه والقتل يُسجَّلان
+  في الموسوعة، والمكافآت (جمرات/خبرة) تُمنح فورًا وتتدرج مع الصعوبة.
+- **65 قدرة** تُفتح من المراحل والزعماء والأسرار وشجرة المهارات، وكلها منفذة في اللعب:
+  برق متسلسل، مستنسخ، مطر شهب، إبطاء زمن، صدّ، درع، بعث، انتقال وميضي، خطاف،
+  طلقات خارقة/منقسمة/موجهة/مسمومة/مشحونة متفجرة، حالات حرق/تجميد/سم/صعق، مغناطيس
+  جمرات، حسّ أسرار، نور أوسع… تركيبات المفاتيح موصوفة في وصف كل قدرة بالقائمة
+  (مثال: الأعلى+الخاص للعناصر، الأسفل+الخاص لإبطاء الزمن، التفاعل+الخاص للنهائيات).
+- **شجرة مهارات**: 3 مسارات (المحارب/الظل/الناجي) × 10 عقد = 30 عقدة. نقاط المهارة
+  تأتي من إكمال المراحل والزعماء والأسرار والمستوى؛ الشراء من القائمة يفعّل القدرة
+  فورًا في اللعب، وإعادة التعيين تسترد النقاط وتسحب قدرات العقد.
+- **15 زعيمًا**: 3 أصليون + 12 حارس منطقة يحرسون بوابة المرحلة الرابعة من كل منطقة،
+  بستة أنماط قتال (مندفع/دوّار/وثّاب/ساحر/مستدعٍ/قنّاص) وثلاث مراحل قتال لكل زعيم.
+  أول هزيمة تمنح قدرة + أثر منطقة + نقطة مهارة.
+- **صعوبة ديناميكية** بأربع درجات (قصة/عادية/صعبة/كابوس) تُعدّل صحة الأعداء وضررهم
+  وسرعتهم وصحة الزعماء والمكافآت ضمن حدود ثابتة، مع رحمة محدودة عند تكرار الموت.
+- **أنظمة حية**: خريطة عالم، سفر سريع بين نقاط مكتشفة (من الخريطة أو قائمة الإيقاف)،
+  حقيبة/معدات بتأثير فعلي (درع ظل، تميمة طلقة، فانوس نور… تختارها من القائمة)،
+  مهام ولور يتقدمان مع القتل والاكتشاف وإكمال المناطق، مخبآت سرية تفتح قدرات سرية،
+  مستوى وخبرة، وحفظ v4 قابل للتصدير/الاستيراد.
+- **لا موسيقى أبدًا**: مؤثرات صوتية وأجواء فقط (`MUSIC_ENABLED = false`).
 
 ---
 
@@ -95,6 +128,7 @@ lumenfall/
 ├─ src/
 │  ├─ main.js              # application shell: loop, scene manager, boot
 │  ├─ core/                # engine-agnostic services
+│  │  ├─ abilities.js      # 65 abilities, 3×10 skill trees, dynamic difficulty
 │  │  ├─ util.js           # math, easing, RNG, colour, timing helpers
 │  │  ├─ input.js          # keyboard + gamepad, buffering, rebinding
 │  │  ├─ camera.js         # follow, bounds, trauma shake, zoom, transitions
@@ -105,12 +139,14 @@ lumenfall/
 │  │  ├─ art.js            # every sprite/character drawn as vector paths
 │  │  └─ parallax.js       # biome data, multi-layer parallax, weather, lighting
 │  ├─ world/
-│  │  ├─ levels.js         # 5 data-driven levels + the ASCII level compiler
+│  │  ├─ levels.js         # 53 stages (5 authored + 48 region) + ASCII compiler
+│  │  ├─ regions.js        # 12 regions × 4 generated stages, biomes, palettes
 │  │  └─ tilemap.js        # grid, collision, hazards, crumble, rendering
 │  ├─ entities/
 │  │  ├─ player.js         # advanced controller: animation FSM, abilities, feel
-│  │  ├─ enemies.js        # 6 enemy archetypes + AI (patrol/detect/pursue/attack)
-│  │  ├─ bosses.js         # 3 multi-phase bosses
+│  │  ├─ enemies.js        # 6 authored archetypes + 432 bestiary species AI/render
+│  │  ├─ bestiary-data.js  # deterministic 432-species generator + progress helpers
+│  │  ├─ bosses.js         # 3 original + 12 region-guardian multi-phase bosses
 │  │  └─ projectiles.js    # pooled projectiles + collision
 │  ├─ ui/
 │  │  └─ ui.js             # shared UI toolkit (type, panels, NavList, Wipe)
@@ -136,13 +172,17 @@ framework required.
 npm test        # node tests/run-tests.mjs
 ```
 
-The suite covers: math/easing/RNG, the save schema (including corrupted-profile
-recovery), input edges/buffering/rebinding/navigation, level parsing for all five
-stages, tile collision and crumbling, camera follow/bounds/shake, the particle pool,
-`NavList` navigation, bosses and projectiles, biome backdrops, a full headless
+The suite (1000+ checks) covers: math/easing/RNG, the save schema (including
+corrupted-profile recovery and legacy-shape migration), input
+edges/buffering/rebinding/navigation, level parsing for all 53 stages, tile
+collision and crumbling, camera follow/bounds/shake, the particle pool, `NavList`
+navigation, bosses and projectiles, biome backdrops and weather, a full headless
 `PlayScene` simulation (intro → play → jump/attack → pause → death/respawn → victory →
-all five stages × 240 frames → boss triggers), every `MenuScene` screen, and a
-DOM-stubbed boot of the real `main.js` entry point.
+all 53 stages × 240 frames → boss triggers), every `MenuScene` screen, a DOM-stubbed
+boot of the real `main.js` entry point, and integration tests proving the expansion
+counts (53 stages / 432 species / 65 abilities / 3 trees / 12 region bosses) and that
+species spawning, ability effects, dynamic difficulty, bestiary recording, skill
+purchases and equipment all execute in real gameplay.
 
 ---
 

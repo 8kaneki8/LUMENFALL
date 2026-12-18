@@ -19,6 +19,9 @@ import { SaveManager, ABILITY_BY_ID, ACHIEVEMENT_BY_ID } from './core/save.js';
 import { LEVELS } from './world/levels.js';
 import { PlayScene } from './scenes/play.js';
 import { MenuScene } from './scenes/menu.js';
+import * as bestiaryData from './entities/bestiary-data.js';
+import * as regionsData from './world/regions.js';
+import * as abilitiesData from './core/abilities.js';
 import { Wipe, text, UI } from './ui/ui.js';
 import { MobileControls } from './ui/mobile-controls.js';
 
@@ -52,6 +55,9 @@ const game = {
   audio,
   save,
   levels: LEVELS,
+  // Menu data modules injected statically (bestiary / regions / abilities)
+  // so skills, bestiary and the world map never depend on a lazy fetch.
+  externalData: { bestiary: bestiaryData, regions: regionsData, abilities: abilitiesData },
   /** Always-fresh reference (survives profile wipes that replace the object). */
   get settings() { return save.settings; },
   abilityInfo: (id) => ABILITY_BY_ID[id] || null,
@@ -241,11 +247,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function boot() {
   const steps = [
-    { pct: 12, label: 'Kindling the sky…' },
-    { pct: 38, label: 'Reading the echoes…' },
-    { pct: 62, label: 'Waking the Ember…' },
-    { pct: 84, label: 'Tuning the bells…' },
-    { pct: 100, label: 'Ready.' },
+    { pct: 12, label: 'جارٍ إشعال السماء…' },
+    { pct: 38, label: 'جارٍ قراءة الأصداء…' },
+    { pct: 62, label: 'جارٍ إيقاظ الجمرة…' },
+    { pct: 84, label: 'جارٍ ضبط الأجراس…' },
+    { pct: 100, label: 'جاهز.' },
   ];
 
   resize();
@@ -259,6 +265,8 @@ async function boot() {
     if (i === 1) {
       // Real work is folded into the progress rather than faked.
       save.load();
+      // Grant skill points owed by lifetime progress exactly once.
+      save.awardProgressSkillPoints();
       applyBindings();
       game.settings.bindings; // touch to keep the reference warm
     }
@@ -273,7 +281,7 @@ async function boot() {
     bootStart.classList.add('show');
     bootStart.focus({ preventScroll: true });
   }
-  if (bootStatus) bootStatus.textContent = 'Press Ignite to begin';
+  if (bootStatus) bootStatus.textContent = 'اضغط «أشعل الجمرة» للبدء';
 }
 
 let started = false;

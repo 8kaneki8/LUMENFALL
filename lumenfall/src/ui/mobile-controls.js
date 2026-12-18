@@ -48,7 +48,11 @@ export class MobileControls {
       #lf-touch-controls .lf-btn[data-id="dash"]{grid-column:1;grid-row:2}
       #lf-touch-controls .lf-btn[data-id="doubleJump"]{grid-column:3;grid-row:2}
       #lf-touch-controls .lf-btn[data-id="interact"]{grid-column:1;grid-row:1}
-      #lf-touch-controls .lf-menu-actions{position:absolute;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 20px);transform:translateX(-50%);display:none;grid-template-columns:repeat(4,clamp(48px,10vw,64px));gap:12px;pointer-events:none}
+      #lf-touch-controls .lf-btn[data-id="nova"]{grid-column:2;grid-row:1;border-color:rgba(255,215,154,.75);color:#ffe9a8}
+      #lf-touch-controls .lf-top-actions{position:absolute;top:calc(env(safe-area-inset-top,0px) + 10px);left:50%;transform:translateX(-50%);display:flex;gap:10px;pointer-events:none}
+      #lf-touch-controls .lf-top-actions .lf-btn{width:44px;height:44px;font-size:17px}
+      #lf-touch-controls.lf-menu-mode .lf-top-actions{display:none}
+      #lf-touch-controls .lf-menu-actions{position:absolute;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 20px);transform:translateX(-50%);display:none;grid-template-columns:repeat(6,clamp(44px,9vw,60px));gap:12px;pointer-events:none}
       #lf-touch-controls.lf-menu-mode .lf-menu-actions{display:grid}
       #lf-touch-controls.lf-menu-mode .lf-joy,#lf-touch-controls.lf-menu-mode .lf-actions{display:none}
       #lf-touch-controls .lf-menu-actions .lf-btn{width:100%;height:clamp(48px,10vw,64px);font-size:20px}
@@ -68,10 +72,17 @@ export class MobileControls {
         <button class="lf-btn" data-id="attack" data-action="ATTACK" aria-label="Attack">✦</button>
         <button class="lf-btn" data-id="dash" data-action="DASH" aria-label="Dash">➤</button>
         <button class="lf-btn" data-id="doubleJump" data-action="JUMP" aria-label="Double jump">✧</button>
+        <button class="lf-btn" data-id="nova" data-action="SPECIAL" aria-label="Lumen Nova">✺</button>
+      </div>
+      <div class="lf-top-actions" aria-label="Pause and map">
+        <button class="lf-btn" data-id="pause" data-action="PAUSE" aria-label="Pause">❚❚</button>
+        <button class="lf-btn" data-id="map" data-action="MAP" aria-label="Map">▦</button>
       </div>
       <div class="lf-menu-actions" aria-label="Menu navigation">
+        <button class="lf-btn" data-id="menu-left" data-action="LEFT" aria-label="Menu left">←</button>
         <button class="lf-btn" data-id="menu-up" data-action="UP" aria-label="Menu up">↑</button>
         <button class="lf-btn" data-id="menu-down" data-action="DOWN" aria-label="Menu down">↓</button>
+        <button class="lf-btn" data-id="menu-right" data-action="RIGHT" aria-label="Menu right">→</button>
         <button class="lf-btn" data-id="menu-cancel" data-action="CANCEL" aria-label="Back">↶</button>
         <button class="lf-btn" data-id="menu-confirm" data-action="CONFIRM" aria-label="Select">✓</button>
       </div>`;
@@ -210,7 +221,10 @@ export class MobileControls {
       (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
     const controllerHides = s.hideTouchWithGamepad !== false && this.input.padConnected;
     const inGame = sceneName === 'play' && scene?.state === 'play';
-    const inMenu = sceneName === 'menu' && scene?.screen !== 'intro' && scene?.screen !== 'credits';
+    // Pause / intro / victory overlays need touch navigation too, otherwise a
+    // touch player who pauses can never resume.
+    const inPlayOverlay = sceneName === 'play' && scene?.state !== 'play';
+    const inMenu = (sceneName === 'menu' && scene?.screen !== 'credits') || inPlayOverlay;
     const visible = touchDevice && s.mobileControls !== false && (inGame || inMenu) && !controllerHides;
     this.root.classList.toggle('lf-hidden', !visible);
     this.visible = visible;
@@ -220,13 +234,14 @@ export class MobileControls {
     if (s.mobileCustomize && visible && !hint) {
       hint = document.createElement('div');
       hint.className = 'lf-custom-hint';
-      hint.textContent = 'DRAG CONTROLS TO REPOSITION · TURN OFF CUSTOMIZE WHEN DONE';
+      hint.textContent = 'اسحب الأزرار لتغيير أماكنها · أوقف التخصيص عند الانتهاء';
       this.root.appendChild(hint);
     } else if ((!s.mobileCustomize || !visible) && hint) hint.remove();
     const hasDash = this.save.hasAbility('dash');
     const hasWings = this.save.hasAbility('wings');
     this._setLocked('dash', !hasDash);
     this._setLocked('doubleJump', !hasWings);
+    this._setLocked('nova', !this.save.hasAbility('nova'));
   }
 
   _setLocked(id, locked) {

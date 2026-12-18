@@ -5,18 +5,46 @@
  * defensive parsing so a corrupted profile can never brick the game.
  */
 
+import {
+  ABILITY_DEFS, ABILITY_MAP, SKILL_MAP, normalizeSkillState,
+  buySkill as buySkillPure, respecSkills as respecSkillsPure,
+  skillPointsForProgress,
+} from './abilities.js';
+
 export const SAVE_KEY = 'lumenfall.profile';
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
+export const PROFILE_FORMAT = 'lumenfall-profile';
+
+/** Legacy English names for the original five; Arabic is canonical for all. */
+const LEGACY_ABILITY_EN = {
+  bolt: ['Ember Bolt', 'Cast a mote of living fire.'],
+  dash: ['Void Dash', 'Phase through danger. Pierces armour.'],
+  wings: ['Double Jump', 'Jump once more while airborne.'],
+  nova: ['Lumen Nova', 'Release the Ember in a shockwave.'],
+  glide: ['Ember Glide', 'Ride the thermals downward.'],
+};
 
 /** Ability ids are used by the player controller and by level gating. */
-export const ABILITIES = [
-  { id: 'bolt',  name: 'Ember Bolt',  desc: 'Cast a mote of living fire.',        icon: 'bolt',  stage: 0 },
-  { id: 'dash',  name: 'Void Dash',   desc: 'Phase through danger. Pierces armour.', icon: 'dash', stage: 3 },
-  { id: 'wings', name: 'Double Jump', desc: 'Jump once more while airborne.', icon: 'wings', stage: 4 },
-  { id: 'nova',  name: 'Lumen Nova',  desc: 'Release the Ember in a shockwave.',  icon: 'nova',  stage: 2 },
-  { id: 'glide', name: 'Ember Glide', desc: 'Ride the thermals downward.',        icon: 'glide', stage: 5 },
-];
+export const ABILITIES = ABILITY_DEFS.map((a) => ({
+  id: a.id,
+  name: LEGACY_ABILITY_EN[a.id]?.[0] || a.nameAr,
+  nameAr: a.nameAr,
+  desc: LEGACY_ABILITY_EN[a.id]?.[1] || a.descAr,
+  descAr: a.descAr,
+  icon: a.icon,
+  stage: a.unlock.type === 'stage' ? a.unlock.stage : (a.id === 'bolt' ? 0 : null),
+  category: a.category,
+  unlock: a.unlock,
+  emberCost: a.emberCost,
+  cooldown: a.cooldown,
+  maxLevel: a.maxLevel,
+}));
 export const ABILITY_BY_ID = Object.fromEntries(ABILITIES.map((a) => [a.id, a]));
+
+export const EQUIPMENT_SLOTS = ['weapon', 'armor', 'trinket'];
+export const QUEST_STATUSES = ['available', 'active', 'completed', 'failed'];
+/** خبرة المستوى التالي (تراكمية داخل المستوى الحالي). */
+export const xpForLevel = (level) => 80 + Math.max(1, Math.floor(level) || 1) * 40;
 
 export const ACHIEVEMENTS = [
   { id: 'first_light',  name: 'First Light',        desc: 'Complete the Ashen Rampart.',            hidden: false },
@@ -45,10 +73,11 @@ export const DEFAULT_SETTINGS = {
   bloomQuality: 2,      // 0 off · 1 low · 2 full
   showFps: false,
   assistMode: false,    // extra i-frames + slower ember drain
-  difficulty: 1,        // 0 story · 1 normal · 2 hard
+  difficulty: 1,        // 0 story · 1 normal · 2 hard · 3 nightmare (كابوس)
   aimAssist: false,
   dodgeWindow: 1,       // 0.5..1.5 multiplier
   reducedFlashes: false,
+  language: 'ar',       // 'ar' | 'en' — Arabic first for this build's owner
   bindings: null,       // BaseInput bindings snapshot, null = defaults
   mobileControls: true,
   mobileButtonSize: 1,
@@ -77,6 +106,22 @@ export function makeDefaultProfile() {
       secretsFound: {},         // stageId -> count
       checkpoint: null,         // { stageId, index } for "Continue"
       lastStageIndex: 0,
+      // --- توسعة v4: قدرات/مهارات/مستوى/حقيبة/مهام/اكتشاف/سفر سريع
+      abilityLevels: { bolt: 1 },   // id -> level (abilities[] تبقى مصدر التوافق)
+      skills: { points: 0, spent: 0, unlocked: [] },
+      skillPointsEarned: 0,         // مجموع ما مُنح تاريخيًا (يمنع التكرار)
+      level: 1,
+      xp: 0,
+      inventory: { items: {}, capacity: 40 },  // items: itemId -> count
+      equipment: { weapon: null, armor: null, trinket: null },
+      relics: [],                   // relic ids
+      quests: {},                   // questId -> {status, progress, updatedAt}
+      discoveredEnemies: [],        // enemy kind ids (موسوعة الوحوش)
+      // موسوعة الأنواع (bestiary-data): { seen:{speciesId:ts}, kills:{speciesId:n} }
+      // هذا هو الاسم الموحّد الذي تقرأه القائمة ويكتبه اللعب.
+      bestiaryProgress: { seen: {}, kills: {} },
+      discoveredAreas: [],          // area/stage ids
+      fastTravel: { unlocked: [], last: null },
     },
     achievements: {},
     stats: {
@@ -109,6 +154,158 @@ export function mergeDefaults(base, patch) {
   // Preserve unknown keys so forward-compatible data is not silently dropped.
   for (const k of Object.keys(patch)) if (!(k in base)) out[k] = patch[k];
   return out;
+}
+
+
+const clampNum = (v, lo, hi, fallback) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
+};
+const cleanIdList = (v, valid = null) => {
+  if (!Array.isArray(v)) return [];
+  const out = [];
+  for (const id of v) {
+    if (typeof id === 'string' && id && !out.includes(id) && (!valid || valid(id))) out.push(id);
+  }
+  return out;
+};
+
+/**
+ * تنقية ملف بعد الدمج/الاستيراد: قيم افتراضية آمنة لأي حقل تالف،
+ * دون حذف تقدم صالح. تُستدعى في load/importProfile فقط.
+ */
+export function sanitizeProfile(data) {
+  if (!isObj(data)) return makeDefaultProfile();
+  data.version = SAVE_VERSION;
+  const p = data.progress;
+  p.abilities = cleanIdList(p.abilities, (id) => !!ABILITY_MAP[id]);
+  if (!p.abilities.includes('bolt')) p.abilities.unshift('bolt');
+  p.abilityLevels = isObj(p.abilityLevels) ? p.abilityLevels : {};
+  for (const id of Object.keys(p.abilityLevels)) {
+    if (!ABILITY_MAP[id]) { delete p.abilityLevels[id]; continue; }
+    p.abilityLevels[id] = Math.round(clampNum(p.abilityLevels[id], 1, ABILITY_MAP[id].maxLevel, 1));
+    if (!p.abilities.includes(id)) p.abilities.push(id);
+  }
+  for (const id of p.abilities) if (!p.abilityLevels[id]) p.abilityLevels[id] = 1;
+
+  // ترحيل أشكال قديمة كتبتها القائمة قبل التوحيد:
+  //  - progress.skillState {points,spent,unlocked} -> progress.skills
+  //  - progress.skills كمصفوفة عقد -> كائن حالة
+  //  - progress.grantedAbilities -> abilities/abilityLevels
+  //  - progress.equipped {weapon,cloak,relic,charm} -> equipment {weapon,armor,trinket}
+  if (isObj(p.skillState) && Array.isArray(p.skillState.unlocked)) {
+    const cur = isObj(p.skills) && Array.isArray(p.skills.unlocked) ? p.skills : null;
+    if (!cur || (p.skillState.unlocked.length > cur.unlocked.length)) p.skills = p.skillState;
+  }
+  delete p.skillState;
+  if (Array.isArray(p.skills)) p.skills = { points: 0, spent: 0, unlocked: p.skills.slice() };
+  if (Array.isArray(p.grantedAbilities)) {
+    for (const id of p.grantedAbilities) {
+      if (ABILITY_MAP[id] && !p.abilities.includes(id)) {
+        p.abilities.push(id);
+        if (!p.abilityLevels[id]) p.abilityLevels[id] = 1;
+      }
+    }
+    delete p.grantedAbilities;
+  }
+  if (isObj(p.equipped)) {
+    p.equipment = isObj(p.equipment) ? p.equipment : {};
+    const slotMap = { weapon: 'weapon', cloak: 'armor', armor: 'armor', relic: 'trinket', charm: 'trinket', trinket: 'trinket' };
+    for (const [slot, itemId] of Object.entries(p.equipped)) {
+      const target = slotMap[slot];
+      if (target && typeof itemId === 'string' && itemId && !p.equipment[target]) {
+        p.equipment[target] = itemId;
+      }
+    }
+    delete p.equipped;
+  }
+
+  // مهارات: إسقاط عقد بلا متطلباتها حتى تستقر القائمة.
+  p.skills = normalizeSkillState(p.skills);
+  let pruned = true;
+  while (pruned) {
+    pruned = false;
+    p.skills.unlocked = p.skills.unlocked.filter((id) => {
+      const ok = SKILL_MAP[id].requires.every((r) => p.skills.unlocked.includes(r));
+      if (!ok) pruned = true;
+      return ok;
+    });
+  }
+  p.skills = normalizeSkillState(p.skills);
+  p.skills.points = Math.round(clampNum(p.skills.points, 0, 999, 0));
+  p.skillPointsEarned = Math.round(clampNum(p.skillPointsEarned, 0, 999,
+    p.skills.points + p.skills.spent));
+  p.level = Math.round(clampNum(p.level, 1, 99, 1));
+  p.xp = Math.round(clampNum(p.xp, 0, 1000000, 0));
+
+  p.inventory = isObj(p.inventory) ? p.inventory : { items: {}, capacity: 40 };
+  p.inventory.capacity = Math.round(clampNum(p.inventory.capacity, 1, 999, 40));
+  p.inventory.items = isObj(p.inventory.items) ? p.inventory.items : {};
+  for (const [id, n] of Object.entries(p.inventory.items)) {
+    const count = Math.floor(Number(n));
+    if (!id || !Number.isFinite(count) || count <= 0) delete p.inventory.items[id];
+    else p.inventory.items[id] = Math.min(count, 9999);
+  }
+  p.equipment = isObj(p.equipment) ? p.equipment : {};
+  for (const slot of EQUIPMENT_SLOTS) {
+    if (typeof p.equipment[slot] !== 'string' || !p.equipment[slot]) p.equipment[slot] = null;
+  }
+  p.relics = cleanIdList(p.relics);
+  p.quests = isObj(p.quests) ? p.quests : {};
+  for (const [id, q] of Object.entries(p.quests)) {
+    if (!isObj(q) || !QUEST_STATUSES.includes(q.status)) { delete p.quests[id]; continue; }
+    q.progress = clampNum(q.progress, 0, 1000000, 0);
+    q.updatedAt = clampNum(q.updatedAt, 0, Number.MAX_SAFE_INTEGER, 0);
+  }
+  p.discoveredEnemies = cleanIdList(p.discoveredEnemies);
+  // موسوعة الأنواع: الاحتفاظ بمعرفات bst- فقط وبقيم رقمية سليمة.
+  {
+    const raw = isObj(p.bestiaryProgress) ? p.bestiaryProgress : {};
+    const clean = { seen: {}, kills: {} };
+    if (isObj(raw.seen)) {
+      for (const [id, v] of Object.entries(raw.seen)) {
+        if (/^bst-[a-z]+-[a-z]+-\d+$/.test(id)) clean.seen[id] = clampNum(v, 0, Number.MAX_SAFE_INTEGER, 0);
+      }
+    }
+    if (isObj(raw.kills)) {
+      for (const [id, v] of Object.entries(raw.kills)) {
+        const n = Math.floor(Number(v));
+        if (/^bst-[a-z]+-[a-z]+-\d+$/.test(id) && n > 0) clean.kills[id] = Math.min(n, 999999);
+      }
+    }
+    p.bestiaryProgress = clean;
+  }
+  p.discoveredAreas = cleanIdList(p.discoveredAreas);
+  p.fastTravel = isObj(p.fastTravel) ? p.fastTravel : { unlocked: [], last: null };
+  p.fastTravel.unlocked = cleanIdList(p.fastTravel.unlocked);
+  if (typeof p.fastTravel.last !== 'string' ||
+      !p.fastTravel.unlocked.includes(p.fastTravel.last)) p.fastTravel.last = null;
+  if (data.settings) {
+    data.settings.difficulty = Math.round(clampNum(data.settings.difficulty, 0, 3, 1));
+  }
+  return data;
+}
+
+/** تحقق بنيوي لملف مستورد قبل قبوله. يعيد {ok, errors, profile?}. */
+export function validateProfile(input) {
+  const errors = [];
+  let parsed = input;
+  if (typeof input === 'string') {
+    try { parsed = JSON.parse(input); } catch { return { ok: false, errors: ['invalid-json'] }; }
+  }
+  if (!isObj(parsed)) return { ok: false, errors: ['not-an-object'] };
+  // صيغة التصدير المغلفة أو ملف خام.
+  const raw = parsed.format === PROFILE_FORMAT ? parsed.profile : parsed;
+  if (parsed.format === PROFILE_FORMAT && !isObj(raw)) errors.push('missing-profile');
+  if (!isObj(raw)) return { ok: false, errors: [...errors, 'not-an-object'] };
+  if (raw.version != null && (!Number.isFinite(Number(raw.version)) || Number(raw.version) > SAVE_VERSION)) {
+    errors.push('unsupported-version');
+  }
+  if (raw.progress != null && !isObj(raw.progress)) errors.push('bad-progress');
+  if (raw.settings != null && !isObj(raw.settings)) errors.push('bad-settings');
+  if (errors.length) return { ok: false, errors };
+  const profile = sanitizeProfile(mergeDefaults(makeDefaultProfile(), raw));
+  return { ok: true, errors: [], profile, fromVersion: raw.version ?? null };
 }
 
 export class SaveManager {
@@ -160,14 +357,8 @@ export class SaveManager {
     try {
       const parsed = JSON.parse(raw);
       const version = parsed && parsed.version;
-      this.data = mergeDefaults(makeDefaultProfile(), parsed);
-      this.data.version = SAVE_VERSION;
+      this.data = sanitizeProfile(mergeDefaults(makeDefaultProfile(), parsed));
       this.migrated = version !== SAVE_VERSION;
-      // Integrity: never trust a malformed ability list.
-      if (!Array.isArray(this.data.progress.abilities) || !this.data.progress.abilities.includes('bolt')) {
-        this.data.progress.abilities = ['bolt'];
-      }
-      this.data.progress.abilities = this.data.progress.abilities.filter((a) => !!ABILITY_BY_ID[a]);
     } catch {
       this.data = makeDefaultProfile();
       this.corrupted = true;
@@ -231,13 +422,217 @@ export class SaveManager {
   /* ------------------------------------------------------------- abilities */
   hasAbility(id) { return this.data.progress.abilities.includes(id); }
 
-  unlockAbility(id) {
+  unlockAbility(id, level = 1) {
     if (!ABILITY_BY_ID[id]) return false;
-    if (this.hasAbility(id)) return false;
-    this.data.progress.abilities.push(id);
+    const p = this.data.progress;
+    const lv = Math.min(ABILITY_BY_ID[id].maxLevel, Math.max(1, Math.floor(level) || 1));
+    const had = this.hasAbility(id);
+    if (!had) p.abilities.push(id);
+    p.abilityLevels[id] = Math.max(p.abilityLevels[id] || 0, lv);
+    if (had && p.abilityLevels[id] === lv) return false;
     this.save();
     this._emit();
     return true;
+  }
+
+  abilityLevel(id) { return this.data.progress.abilityLevels?.[id] || 0; }
+
+  setAbilityLevel(id, level) {
+    if (!ABILITY_BY_ID[id] || !this.hasAbility(id)) return false;
+    this.data.progress.abilityLevels[id] =
+      Math.min(ABILITY_BY_ID[id].maxLevel, Math.max(1, Math.floor(level) || 1));
+    this.queueSave();
+    return true;
+  }
+
+  /* ------------------------------------------------- مهارات ومستوى وخبرة */
+  get skills() { return this.data.progress.skills; }
+
+  /** منح نقاط المهارة المستحقة من التقدم مرة واحدة فقط (ترحيل آمن للقديم). */
+  awardProgressSkillPoints() {
+    const p = this.data.progress;
+    const secrets = Object.values(p.secretsFound || {})
+      .reduce((sum, n) => sum + (Number(n) || 0), 0);
+    const bosses = Object.keys(this.data.stats.bossKills || {}).length;
+    const entitled = skillPointsForProgress({
+      clearedStages: p.clearedStages.length, bossesDefeated: bosses,
+      secretsFound: secrets, level: p.level,
+    });
+    const delta = Math.max(0, entitled - (p.skillPointsEarned || 0));
+    if (delta > 0) {
+      p.skills.points += delta;
+      p.skillPointsEarned = entitled;
+      this.queueSave();
+    }
+    return delta;
+  }
+
+  grantSkillPoints(n) {
+    const amount = Math.max(0, Math.floor(n) || 0);
+    this.data.progress.skills.points += amount;
+    this.data.progress.skillPointsEarned += amount;
+    if (amount) this.queueSave();
+    return this.data.progress.skills.points;
+  }
+
+  /** شراء عقدة مهارة؛ يفتح قدرتها تلقائيًا. يعيد نتيجة الدالة النقية. */
+  buySkillNode(nodeId) {
+    const result = buySkillPure(this.data.progress.skills, nodeId);
+    if (!result.ok) return result;
+    this.data.progress.skills = result.state;
+    if (result.grantedAbility) this.unlockAbility(result.grantedAbility);
+    this.save();
+    this._emit();
+    return result;
+  }
+
+  respecSkills() {
+    const p = this.data.progress;
+    // إعادة التعيين تسحب القدرات التي منحتها العقد وحدها (unlock.type==='skill')
+    // حتى لا تبقى القدرات مجانية بعد استرداد النقاط.
+    for (const nodeId of p.skills.unlocked || []) {
+      const granted = SKILL_MAP[nodeId]?.grantsAbility;
+      if (granted && ABILITY_MAP[granted]?.unlock?.type === 'skill') {
+        p.abilities = p.abilities.filter((id) => id !== granted);
+        delete p.abilityLevels[granted];
+      }
+    }
+    p.skills = respecSkillsPure(p.skills);
+    this.save();
+    this._emit();
+    return p.skills;
+  }
+
+  /** إضافة خبرة؛ يعيد {level, xp, levelsGained}. كل مستوى = نقطة مهارة. */
+  addXp(amount) {
+    const p = this.data.progress;
+    p.xp += Math.max(0, Math.floor(amount) || 0);
+    let levelsGained = 0;
+    while (p.level < 99 && p.xp >= xpForLevel(p.level)) {
+      p.xp -= xpForLevel(p.level);
+      p.level += 1;
+      levelsGained += 1;
+    }
+    if (levelsGained) this.awardProgressSkillPoints();
+    this.queueSave();
+    return { level: p.level, xp: p.xp, levelsGained };
+  }
+
+  /* ------------------------------------------- حقيبة ومعدات وآثار ومهام */
+  addItem(itemId, count = 1) {
+    if (!itemId || typeof itemId !== 'string') return 0;
+    const inv = this.data.progress.inventory;
+    const used = Object.values(inv.items).reduce((a, b) => a + b, 0);
+    const add = Math.max(0, Math.min(Math.floor(count) || 0, inv.capacity - used));
+    if (add > 0) { inv.items[itemId] = (inv.items[itemId] || 0) + add; this.queueSave(); }
+    return inv.items[itemId] || 0;
+  }
+  removeItem(itemId, count = 1) {
+    const inv = this.data.progress.inventory;
+    const have = inv.items[itemId] || 0;
+    const take = Math.min(have, Math.max(0, Math.floor(count) || 0));
+    if (take > 0) {
+      inv.items[itemId] = have - take;
+      if (inv.items[itemId] <= 0) delete inv.items[itemId];
+      this.queueSave();
+    }
+    return take;
+  }
+  itemCount(itemId) { return this.data.progress.inventory.items[itemId] || 0; }
+
+  equip(slot, itemId) {
+    if (!EQUIPMENT_SLOTS.includes(slot)) return false;
+    this.data.progress.equipment[slot] =
+      (typeof itemId === 'string' && itemId) ? itemId : null;
+    this.queueSave();
+    return true;
+  }
+
+  addRelic(relicId) {
+    if (!relicId || this.data.progress.relics.includes(relicId)) return false;
+    this.data.progress.relics.push(relicId);
+    this.queueSave();
+    return true;
+  }
+
+  setQuest(questId, status, progress = 0) {
+    if (!questId || !QUEST_STATUSES.includes(status)) return false;
+    this.data.progress.quests[questId] = {
+      status, progress: Math.max(0, Number(progress) || 0), updatedAt: Date.now(),
+    };
+    this.queueSave();
+    return true;
+  }
+  questStatus(questId) { return this.data.progress.quests[questId]?.status || null; }
+
+  discoverEnemy(kindId) {
+    if (!kindId || this.data.progress.discoveredEnemies.includes(kindId)) return false;
+    this.data.progress.discoveredEnemies.push(kindId);
+    this.queueSave();
+    return true;
+  }
+
+  /** موسوعة الأنواع: تسجيل رؤية نوع. يعيد true إن كان اكتشافًا جديدًا. */
+  recordBestiarySeen(speciesId) {
+    if (!speciesId || typeof speciesId !== 'string') return false;
+    const p = this.data.progress;
+    if (!isObj(p.bestiaryProgress)) p.bestiaryProgress = { seen: {}, kills: {} };
+    if (speciesId in p.bestiaryProgress.seen) return false;
+    p.bestiaryProgress.seen[speciesId] = Date.now();
+    this.discoverEnemy(speciesId);
+    this.queueSave();
+    return true;
+  }
+
+  /** موسوعة الأنواع: تسجيل قتل (يُحتسب اكتشافًا أيضًا). يعيد عدد القتلات. */
+  recordBestiaryKill(speciesId) {
+    if (!speciesId || typeof speciesId !== 'string') return 0;
+    const p = this.data.progress;
+    if (!isObj(p.bestiaryProgress)) p.bestiaryProgress = { seen: {}, kills: {} };
+    if (!(speciesId in p.bestiaryProgress.seen)) {
+      p.bestiaryProgress.seen[speciesId] = Date.now();
+      this.discoverEnemy(speciesId);
+    }
+    p.bestiaryProgress.kills[speciesId] = (p.bestiaryProgress.kills[speciesId] || 0) + 1;
+    this.queueSave();
+    return p.bestiaryProgress.kills[speciesId];
+  }
+  discoverArea(areaId) {
+    if (!areaId || this.data.progress.discoveredAreas.includes(areaId)) return false;
+    this.data.progress.discoveredAreas.push(areaId);
+    this.queueSave();
+    return true;
+  }
+  unlockFastTravel(pointId) {
+    if (!pointId || this.data.progress.fastTravel.unlocked.includes(pointId)) return false;
+    this.data.progress.fastTravel.unlocked.push(pointId);
+    this.queueSave();
+    return true;
+  }
+  setFastTravel(pointId) {
+    if (!this.data.progress.fastTravel.unlocked.includes(pointId)) return false;
+    this.data.progress.fastTravel.last = pointId;
+    this.queueSave();
+    return true;
+  }
+
+  /* ------------------------------------------------------ تصدير واستيراد */
+  exportProfile() {
+    return JSON.stringify({
+      format: PROFILE_FORMAT, version: SAVE_VERSION,
+      exportedAt: new Date().toISOString(), profile: this.data,
+    }, null, 2);
+  }
+
+  /** استيراد متحقق منه؛ عند الفشل لا يتغير الحفظ الحالي إطلاقًا. */
+  importProfile(input, opts = {}) {
+    const check = validateProfile(input);
+    if (!check.ok) return { ok: false, errors: check.errors };
+    if (opts.keepSettings) check.profile.settings = this.data.settings;
+    this.data = check.profile;
+    this.save();
+    this._emit();
+    return { ok: true, errors: [], fromVersion: check.fromVersion };
   }
 
   /* --------------------------------------------------------------- stages */
@@ -301,6 +696,10 @@ export class SaveManager {
     if (r.bossId === 'warden') grant('warden');
     if (r.bossId === 'bellwright') grant('bellwright');
     if (r.bossId === 'aurel') grant('unlit');
+    this.discoverArea(r.stageId);
+    this.unlockFastTravel(r.stageId);
+    this.addXp(50 + (r.secrets || 0) * 10 + (r.bossDefeated ? 60 : 0));
+    this.awardProgressSkillPoints();
     this._checkMeta(earned);
     this.save();
     this._emit();
@@ -323,6 +722,8 @@ export class SaveManager {
     const grant = (id) => {
       if (!this.data.achievements[id]) { this.data.achievements[id] = Date.now(); earned.push(id); }
     };
+    this.addXp((t.enemiesSlain || 0) * 5 + (t.bossId ? 100 : 0));
+    this.awardProgressSkillPoints();
     if (s.dashKills >= 25) grant('voidwalker');
     if (this.data.progress.motes >= 300) grant('mote_hoarder');
     this._checkMeta(earned);

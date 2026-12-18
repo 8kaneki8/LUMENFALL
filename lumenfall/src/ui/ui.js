@@ -9,6 +9,7 @@
  */
 
 import { clamp, clamp01, lerp, easeOutCubic, easeOutBack, TAU } from '../core/util.js';
+import { hasArabic } from '../core/i18n.js';
 
 export const UI = {
   ink: '#05060c',
@@ -29,16 +30,20 @@ export const UI = {
 
 /** Letter-spaced text with optional glow. */
 export function text(ctx, str, x, y, opts = {}) {
-  const {
+  let {
     size = 12, align = 'left', color = UI.text, weight = 600, font = UI.font,
     alpha = 1, letter = 0, shadow = 0, shadowColor = '#000', baseline = 'middle',
     glow = 0, glowColor = null,
   } = opts;
+  // Arabic must be drawn as one shaped run: per-character letter-spacing
+  // would sever letter joining and reverse the reading order.
+  if (hasArabic(str)) { letter = 0; font = '"Segoe UI", Tahoma, system-ui, sans-serif'; }
   ctx.save();
   ctx.globalAlpha *= alpha;
   ctx.font = `${weight} ${size}px ${font}`;
   ctx.textAlign = align;
   ctx.textBaseline = baseline;
+  try { ctx.direction = hasArabic(str) ? 'rtl' : 'ltr'; } catch { /* stub ctx */ }
   let drawX = x;
   if (letter) {
     const widths = [];
@@ -181,6 +186,7 @@ export class NavList {
     this._smooth = this.index;
     this._valueAnim = new Map();
     this.align = opts.align || 'left';
+    this.rtl = !!opts.rtl;
     this.padX = opts.padX ?? 10;
     this.onMove = opts.onMove || null;
   }
@@ -281,21 +287,25 @@ export class NavList {
         ctx.lineWidth = 1;
         ctx.stroke();
         ctx.restore();
-        // Selection caret.
-        const cx = this.x - 12;
+        // Selection caret (mirrored in RTL).
+        const cx = this.rtl ? this.x + this.w + 12 : this.x - 12;
         const bob = Math.sin(t * 6) * 1.2;
         ctx.save();
-        ctx.translate(cx + bob, y + this.rowH / 2);
+        ctx.translate(cx + (this.rtl ? -bob : bob), y + this.rowH / 2);
+        if (this.rtl) ctx.scale(-1, 1);
         ctx.fillStyle = UI.ember;
         ctx.beginPath(); ctx.moveTo(0, -4); ctx.lineTo(5, 0); ctx.lineTo(0, 4); ctx.closePath(); ctx.fill();
         ctx.restore();
       }
 
       const ty = y + this.rowH / 2;
-      const labelX = this.x + this.padX + (iconFor ? 22 : 0);
+      const labelX = this.rtl
+        ? this.x + this.w - this.padX - (iconFor ? 22 : 0)
+        : this.x + this.padX + (iconFor ? 22 : 0);
       text(ctx, row.label, labelX, ty, {
         size: row.big ? 15 : 12.5, color: row.disabled ? UI.faint : (sel ? '#fff6dd' : UI.text),
         alpha: rowAlpha * dim, weight: sel ? 700 : 600, letter: 0.4,
+        align: this.rtl ? 'right' : 'left',
       });
       if (iconFor) {
         ctx.save();
@@ -304,15 +314,15 @@ export class NavList {
         ctx.restore();
       }
       if (val != null) {
-        text(ctx, String(val), this.x + this.w - this.padX, ty, {
-          size: 11.5, align: 'right', color: sel ? UI.ember : UI.dim,
+        text(ctx, String(val), this.rtl ? this.x + this.padX : this.x + this.w - this.padX, ty, {
+          size: 11.5, align: this.rtl ? 'left' : 'right', color: sel ? UI.ember : UI.dim,
           alpha: rowAlpha * dim, weight: 700, font: UI.mono,
           glow: (row._flash || 0) > 0 ? 8 * (row._flash || 0) : 0,
         });
       }
       if (row.hint) {
-        text(ctx, row.hint, this.x + this.w - this.padX, y + this.rowH - 3, {
-          size: 9, align: 'right', color: UI.faint, alpha: rowAlpha * dim * 0.9,
+        text(ctx, row.hint, this.rtl ? this.x + this.padX : this.x + this.w - this.padX, y + this.rowH - 3, {
+          size: 9, align: this.rtl ? 'left' : 'right', color: UI.faint, alpha: rowAlpha * dim * 0.9,
         });
       }
     }
@@ -391,4 +401,288 @@ export function emberMote(ctx, x, y, t, seed = 0) {
   ctx.fillStyle = g;
   ctx.beginPath(); ctx.arc(x, y, r * 6, 0, TAU); ctx.fill();
   ctx.restore();
+}
+
+/* ============================================================ glyphs */
+
+/**
+ * Small vector glyphs for menu rows, map nodes and inventory slots.
+ * Drawn (never emoji) so they inherit the UI palette and stay crisp.
+ * kind: play|new|map|sword|shadow|leaf|book|bag|gear|star|scroll|lock|
+ *       check|flame|skull|key|heart|shield|checkpoint|boss|ability|objective
+ */
+export function drawGlyph(ctx, kind, x, y, size = 14, color = UI.ember, alpha = 1) {
+  const s = size / 16;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(s, s);
+  ctx.globalAlpha *= alpha;
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 1.7;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const P = (pts, fill = false) => {
+    ctx.beginPath();
+    pts.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+    if (fill) { ctx.closePath(); ctx.fill(); } else ctx.stroke();
+  };
+  switch (kind) {
+    case 'play': P([[-3, -6], [6, 0], [-3, 6]], true); break;
+    case 'new': case 'flame': case 'objective':
+      ctx.beginPath();
+      ctx.moveTo(0, -8); ctx.quadraticCurveTo(6, -1, 3.4, 4);
+      ctx.quadraticCurveTo(1.6, 7.4, 0, 7.4); ctx.quadraticCurveTo(-4.6, 6, -4, 0.6);
+      ctx.quadraticCurveTo(-3.4, -3, 0, -8); ctx.closePath(); ctx.fill();
+      break;
+    case 'map':
+      P([[-7, -5], [-2.4, -7], [2.4, -5], [7, -7], [7, 5], [2.4, 7], [-2.4, 5], [-7, 7], [-7, -5]]);
+      P([[-2.4, -7], [-2.4, 5]]); P([[2.4, -5], [2.4, 7]]);
+      break;
+    case 'sword': case 'boss':
+      P([[5, -7], [7, -5], [-2, 4], [-4, 2], [5, -7]], true);
+      P([[-5, 1], [-1, 5]]); P([[-4, 4], [-6.4, 6.4]]);
+      break;
+    case 'shadow':
+      ctx.beginPath(); ctx.arc(1.6, 0, 6.4, Math.PI * 0.42, Math.PI * 1.58); ctx.stroke();
+      ctx.beginPath(); ctx.arc(4.4, 0, 5.2, Math.PI * 0.5, Math.PI * 1.5); ctx.stroke();
+      break;
+    case 'leaf': case 'heart':
+      ctx.beginPath();
+      ctx.moveTo(0, 7); ctx.quadraticCurveTo(-8, 0, -4.4, -5.4);
+      ctx.quadraticCurveTo(-1, -8, 0, -3.4); ctx.quadraticCurveTo(1, -8, 4.4, -5.4);
+      ctx.quadraticCurveTo(8, 0, 0, 7); ctx.closePath(); ctx.fill();
+      break;
+    case 'book':
+      P([[-6, -6], [0, -4.4], [6, -6], [6, 6], [0, 4.4], [-6, 6], [-6, -6]]);
+      P([[0, -4.4], [0, 4.4]]);
+      break;
+    case 'bag':
+      P([[-5.4, -2], [5.4, -2], [6.4, 7], [-6.4, 7], [-5.4, -2]]);
+      ctx.beginPath(); ctx.arc(0, -2, 3.4, Math.PI, TAU); ctx.stroke();
+      break;
+    case 'gear':
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * TAU;
+        P([[Math.cos(a) * 4.4, Math.sin(a) * 4.4], [Math.cos(a) * 7.2, Math.sin(a) * 7.2]]);
+      }
+      ctx.beginPath(); ctx.arc(0, 0, 4.2, 0, TAU); ctx.stroke();
+      ctx.beginPath(); ctx.arc(0, 0, 1.4, 0, TAU); ctx.fill();
+      break;
+    case 'star': case 'ability': {
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const a = -Math.PI / 2 + (i / 10) * TAU;
+        const r = i % 2 ? 3 : 7.4;
+        const px = Math.cos(a) * r, py = Math.sin(a) * r;
+        if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+      }
+      ctx.closePath(); ctx.fill();
+      break;
+    }
+    case 'scroll':
+      P([[-5, -7], [5, -7], [5, 7], [-5, 7], [-5, -7]]);
+      P([[-2.6, -3.4], [2.6, -3.4]]); P([[-2.6, 0], [2.6, 0]]); P([[-2.6, 3.4], [0.6, 3.4]]);
+      break;
+    case 'lock':
+      P([[-5, -1], [5, -1], [5, 7], [-5, 7], [-5, -1]], true);
+      ctx.beginPath(); ctx.arc(0, -1, 3.6, Math.PI, TAU); ctx.stroke();
+      break;
+    case 'check': P([[-6, 0.4], [-1.6, 5], [6.4, -5.4]]); break;
+    case 'skull':
+      ctx.beginPath(); ctx.arc(0, -1.4, 6, 0, TAU); ctx.fill();
+      ctx.save(); ctx.globalCompositeOperation = 'destination-out';
+      ctx.beginPath(); ctx.arc(-2.4, -1.4, 1.5, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(2.4, -1.4, 1.5, 0, TAU); ctx.fill();
+      ctx.restore();
+      P([[-3, 6.4], [3, 6.4]]);
+      break;
+    case 'key':
+      ctx.beginPath(); ctx.arc(-3.4, 0, 3.8, 0, TAU); ctx.stroke();
+      P([[0.4, 0], [7, 0]]); P([[4.6, 0], [4.6, 3.4]]); P([[7, 0], [7, 4.4]]);
+      break;
+    case 'shield':
+      ctx.beginPath();
+      ctx.moveTo(0, -7.4); ctx.lineTo(6, -4.6); ctx.lineTo(6, 1);
+      ctx.quadraticCurveTo(6, 5.6, 0, 7.6); ctx.quadraticCurveTo(-6, 5.6, -6, 1);
+      ctx.lineTo(-6, -4.6); ctx.closePath(); ctx.stroke();
+      break;
+    case 'checkpoint':
+      P([[0, 7.4], [0, -3]]);
+      P([[0, -3], [6.4, -5.6], [0, -8]], true);
+      break;
+    default:
+      ctx.beginPath(); ctx.arc(0, 0, 4.6, 0, TAU); ctx.stroke();
+      break;
+  }
+  ctx.restore();
+}
+
+/** Split `str` into lines that fit `maxW` at the given size (Arabic-safe). */
+export function wrapTextLines(ctx, str, maxW, size = 10, weight = 600) {
+  const words = String(str ?? '').split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  ctx.save();
+  ctx.font = `${weight} ${size}px ${UI.font}`;
+  const lines = [];
+  let line = '';
+  for (const w of words) {
+    const test = line ? `${line} ${w}` : w;
+    if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = w; }
+    else line = test;
+  }
+  if (line) lines.push(line);
+  ctx.restore();
+  return lines;
+}
+
+/* ====================================================== loading screen */
+
+/**
+ * Professional region-transition loading screen.
+ *
+ * Coordinator interface (usable from main.js, play.js or the menu):
+ *   const loading = new LoadingScreen();
+ *   loading.show({ title, subtitle, tip, progress: 0 });   // progress 0..1
+ *   loading.setProgress(0.55, 'جارٍ تحميل المنطقة…');       // optional label
+ *   loading.update(dt); loading.draw(ctx, 640, 360, t);     // every frame
+ *   loading.hide();                                          // fades out
+ * Pass progress: null (or omit) for an indeterminate shimmer bar.
+ * `loading.active` / `loading.done` report state; onDone fires once the
+ * bar reaches 100% and the fade-out has finished.
+ */
+export class LoadingScreen {
+  constructor() {
+    this.active = false;
+    this.alpha = 0;
+    this.progress = 0;        // displayed (eased) value
+    this.target = null;       // null = indeterminate
+    this.title = '';
+    this.subtitle = '';
+    this.tip = '';
+    this.label = '';
+    this.t = 0;
+    this._hiding = false;
+    this.onDone = null;
+  }
+
+  show(opts = {}) {
+    this.active = true;
+    this._hiding = false;
+    this.title = opts.title ?? this.title;
+    this.subtitle = opts.subtitle ?? '';
+    this.tip = opts.tip ?? '';
+    this.label = opts.label ?? '';
+    this.target = opts.progress == null ? null : clamp01(opts.progress);
+    if (opts.progress != null && opts.reset !== false) this.progress = Math.min(this.progress, this.target);
+    if (opts.onDone) this.onDone = opts.onDone;
+    return this;
+  }
+
+  setProgress(p, label) {
+    this.target = p == null ? null : clamp01(p);
+    if (label != null) this.label = label;
+    return this;
+  }
+
+  hide() { if (this.active) this._hiding = true; return this; }
+  get done() { return !this.active; }
+  get complete() { return this.target != null && this.progress >= 0.999; }
+
+  update(dt) {
+    if (!this.active) return;
+    this.t += dt;
+    this.alpha = clamp01(this.alpha + (this._hiding ? -dt * 2.6 : dt * 3.2));
+    if (this.target != null && this.target > this.progress) {
+      // Ease toward the target (never backwards) with a floor speed so the
+      // bar visibly tracks fast-loading regions and always lands on 100%.
+      const step = Math.max((this.target - this.progress) * clamp01(dt * 8), dt * 0.85);
+      this.progress = Math.min(this.target, this.progress + step);
+      if (this.target - this.progress < 0.01) this.progress = this.target;
+    }
+    if (this._hiding && this.alpha <= 0) {
+      this.active = false;
+      this._hiding = false;
+      const cb = this.onDone; this.onDone = null;
+      if (cb) cb();
+    }
+  }
+
+  draw(ctx, w = 640, h = 360, t = this.t) {
+    if (!this.active && this.alpha <= 0) return;
+    ctx.save();
+    ctx.globalAlpha *= this.alpha;
+    ctx.fillStyle = 'rgba(4,5,11,0.94)';
+    ctx.fillRect(0, 0, w, h);
+
+    // Slow ember halo behind the title.
+    const pulse = 0.6 + 0.4 * Math.sin(t * 2.2);
+    const g = ctx.createRadialGradient(w / 2, h * 0.38, 0, w / 2, h * 0.38, 190);
+    g.addColorStop(0, `rgba(255,179,71,${0.16 * pulse})`);
+    g.addColorStop(1, 'rgba(255,179,71,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 9; i++) {
+      emberMote(ctx, w / 2 + Math.sin(t * 0.7 + i * 2.4) * (90 + i * 14),
+        h * 0.62 - ((t * 14 + i * 37) % 130), t, i * 3);
+    }
+
+    // Rotating ember ring.
+    ctx.save();
+    ctx.translate(w / 2, h * 0.34);
+    ctx.rotate(t * 0.9);
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.arc(0, 0, 26 - i * 6, i * 2.1, i * 2.1 + 3.6);
+      ctx.strokeStyle = i === 1 ? 'rgba(159,243,255,0.75)' : 'rgba(255,179,71,0.85)';
+      ctx.lineWidth = 2.4 - i * 0.5;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+    ctx.restore();
+    drawGlyph(ctx, 'flame', w / 2, h * 0.34, 22, UI.ember, 0.95);
+
+    if (this.title) {
+      text(ctx, this.title, w / 2, h * 0.52, {
+        size: 21, align: 'center', color: '#fff6dd', weight: 700, glow: 14, glowColor: UI.ember,
+      });
+    }
+    if (this.subtitle) {
+      text(ctx, this.subtitle, w / 2, h * 0.52 + 24, {
+        size: 10.5, align: 'center', color: UI.dim, weight: 600,
+      });
+    }
+
+    // Progress bar (determinate fill or indeterminate travelling shimmer).
+    const bw = Math.min(380, w * 0.62), bx = w / 2 - bw / 2, by = h * 0.68;
+    if (this.target == null) {
+      bar(ctx, bx, by, bw, 6, 1, { fill: 'rgba(255,255,255,0.07)', track: 'rgba(255,255,255,0.07)' });
+      const seg = bw * 0.32;
+      const sx = bx + ((t * 0.45) % 1.35 - 0.18) * bw;
+      ctx.save();
+      ctx.beginPath(); roundRect(ctx, bx, by, bw, 6, 3); ctx.clip();
+      const sg = ctx.createLinearGradient(sx, 0, sx + seg, 0);
+      sg.addColorStop(0, 'rgba(255,179,71,0)');
+      sg.addColorStop(0.5, 'rgba(255,179,71,0.95)');
+      sg.addColorStop(1, 'rgba(255,179,71,0)');
+      ctx.fillStyle = sg;
+      ctx.fillRect(sx, by, seg, 6);
+      ctx.restore();
+    } else {
+      bar(ctx, bx, by, bw, 6, this.progress, { fill: UI.ember, glow: 8, track: 'rgba(255,255,255,0.10)' });
+      text(ctx, `${Math.round(this.progress * 100)}%`, w / 2, by + 20, {
+        size: 10, align: 'center', color: UI.dim, weight: 700, font: UI.mono,
+      });
+    }
+    if (this.label) {
+      text(ctx, this.label, w / 2, by - 16, { size: 10, align: 'center', color: UI.lumen, weight: 600 });
+    }
+    if (this.tip) {
+      const lines = wrapTextLines(ctx, this.tip, bw + 60, 10.5);
+      lines.slice(0, 2).forEach((ln, i) => {
+        text(ctx, ln, w / 2, h * 0.84 + i * 15, { size: 10.5, align: 'center', color: UI.faint, weight: 600 });
+      });
+    }
+    ctx.restore();
+  }
 }

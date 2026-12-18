@@ -20,6 +20,16 @@ import { ProjectileSystem } from '../src/entities/projectiles.js';
 import { PlayScene } from '../src/scenes/play.js';
 import { MenuScene } from '../src/scenes/menu.js';
 import { Audio, MUSIC_ENABLED } from '../src/core/audio.js';
+import { Player, PLAYER } from '../src/entities/player.js';
+import { spawnEnemies, spawnBestiaryEnemy, spawnSpeciesForRegion, drawBestiaryEnemy } from '../src/entities/enemies.js';
+import { SPECIES_COUNT, listSpecies, recordSeen, recordKill, listBestiary } from '../src/entities/bestiary-data.js';
+import { ABILITY_DEFS, SKILL_NODES, SKILL_PATHS, computeDynamicDifficulty, DIFFICULTY_LIMITS } from '../src/core/abilities.js';
+import { REGION_BOSSES, REGION_BOSS_PATTERNS, spawnRegionBoss } from '../src/entities/bosses.js';
+import { REGIONS as WORLD_REGIONS } from '../src/world/regions.js';
+import * as abilitiesModule from '../src/core/abilities.js';
+import * as regionsModule from '../src/world/regions.js';
+import * as bestiaryModule from '../src/entities/bestiary-data.js';
+import { t, hasArabic, STAGE_AR } from '../src/core/i18n.js';
 
 /* ------------------------------------------------------------- harness */
 let passed = 0, failed = 0;
@@ -682,6 +692,84 @@ menu._nudge('music', -0.1);
 ok(saveM.settings.music < musicBefore, 'audio slider persists downward');
 
 /* ================================================= main shell boot smoke */
+
+/* ===================================================== polish regressions */
+G('polish · knockback, wall jump, umbra, i18n, balance');
+{
+  // Knockback follows the away-direction (regression: it used to push the
+  // player INTO the enemy that hit them).
+  const kb = new Player({ x: 100, y: 100 });
+  kb.hurt(1, 1, null);
+  ok(kb.vx > 0, 'knockback pushes away from source (+dir)');
+  const kb2 = new Player({ x: 100, y: 100 });
+  kb2.hurt(1, -1, null);
+  ok(kb2.vx < 0, 'knockback pushes away from source (-dir)');
+
+  // Story difficulty softens heavy hits.
+  const story = new Player({ x: 0, y: 0 });
+  story.hurt(2, 1, { settings: { difficulty: 0 }, particles: { emit() {} }, cam: { addTrauma() {} }, audio: { playSfx() {} } });
+  eq(story.hp, story.maxHp - 1, 'story difficulty caps a 2-damage hit at 1');
+
+  // Wall slide + wall jump against a real tile wall.
+  const rows = Array.from({ length: 12 }, () => '..........#.....');
+  rows.push('################');
+  const wallMap = new TileMap(rows, { biome: 'ashen' });
+  const wp = new Player({ x: 9 * TILE + 14, y: 6 * TILE });
+  const wInput = new Input();
+  const world = {
+    input: wInput, map: wallMap, settings: {}, lights: [], updrafts: [], windZones: [],
+    saws: [], enemies: [], boss: null, time: 0,
+    particles: { emit() {} }, audio: { playSfx() {} },
+    cam: { addTrauma() {}, kick() {} }, isInDark: () => false,
+  };
+  wp.vy = 300;
+  press(wInput, 'KeyD'); wInput.beginFrame();
+  wp.update(1 / 60, world);
+  eq(wp.wallDir, 1, 'wall contact detected while pressing toward it');
+  ok(wp.vy <= PLAYER.WALL_SLIDE_MAX + 30, 'wall slide caps fall speed');
+  press(wInput, 'Space'); wInput.beginFrame();
+  wp.update(1 / 60, world);
+  ok(wp.vx < 0 && wp.vy < 0, 'wall jump launches away from the wall');
+  release(wInput, 'KeyD'); release(wInput, 'Space');
+
+  // Umbra bolt: cheaper and stronger, and actually fireable in umbra.
+  ok(PLAYER.BOLT_EMBER_UMBRA < PLAYER.UMBRA_AT, 'umbra bolt is affordable inside umbra');
+  ok(PLAYER.BOLT_DMG_UMBRA > PLAYER.BOLT_DMG, 'umbra bolt hits harder');
+
+  // Difficulty HP scaling for enemies and bosses.
+  const scaled = spawnEnemies([{ kind: 'hound', x: 0, y: 0, seed: 0.5 }], 0.75);
+  ok(scaled[0].maxHp < 3, 'story scaling lowers enemy hp');
+  const bossScaled = spawnBossForStage('glow', { x: 0, y: 0, hpScale: 1.2 });
+  ok(bossScaled.maxHp > BOSSES.warden.hp, 'hard scaling raises boss hp');
+  ok(BOSSES.warden.hp <= 36 && BOSSES.aurel.hp <= 46, 'boss hp rebalanced for bolt economy');
+
+  // i18n: Arabic strings exist, interpolate, and are detected for shaping.
+  ok(hasArabic(t('ar', 'newGame')), 'arabic new-game label is arabic');
+  eq(t('en', 'stageOf', { n: 2, total: 5 }), 'STAGE 2 OF 5', 'i18n interpolation (en)');
+  ok(t('ar', 'stageOf', { n: 2, total: 5 }).includes('2'), 'i18n interpolation (ar)');
+  eq(t('xx', 'back'), 'Back', 'unknown language falls back to english');
+  ok(LEVELS.every((l) => STAGE_AR[l.id] && STAGE_AR[l.id].hint), 'every stage has an arabic name + hint');
+  eq(makeDefaultProfile().settings.language, 'ar', 'arabic is the default language');
+
+  // Damage numbers + aim assist wiring through PlayScene.
+  const save2 = new SaveManager({ storage: 'memory' });
+  const game2 = makeGame(save2);
+  const play2 = new PlayScene(game2);
+  play2.enter({ index: 0 });
+  play2.state = 'play';
+  const foe = play2.enemies[0];
+  if (foe) {
+    const before = foe.hp;
+    play2.damageEnemy(foe, 1, { source: 'bolt' });
+    ok(play2.damageNumbers.length >= 1, 'damage number spawned on hit');
+    ok(foe.hp === before - 1 || foe.dead, 'damage applied through PlayScene');
+  }
+  save2.setSetting('damageNumbers', false);
+  play2.damageNumbers.length = 0;
+  play2._spawnDamageNumber(0, 0, 2, {});
+  eq(play2.damageNumbers.length, 0, 'damage numbers respect the setting');
+}
+
 G('main · application shell boot (DOM-stubbed)');
 // Minimal browser globals so the real entry point executes end-to-end in Node.
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
@@ -694,6 +782,7 @@ const elStub = () => ({
 const els = {};
 globalThis.document = {
   getElementById: (id) => (els[id] || (els[id] = elStub())),
+  createElement: () => elStub(),
   addEventListener() {}, removeEventListener() {}, hidden: false,
 };
 globalThis.window = {
@@ -722,6 +811,412 @@ eq(viewStyle.position, 'fixed', 'canvas is pinned with position:fixed');
 ok(/^\d+px$/.test(viewStyle.left) && /^\d+px$/.test(viewStyle.top), 'canvas left/top are set to computed px offsets');
 near(parseInt(viewStyle.left, 10), Math.max(0, (1280 - viewStyleCanvasW()) / 2), 1, 'canvas is horizontally centred');
 function viewStyleCanvasW() { return parseInt(viewStyle.width, 10) || 0; }
+
+/* ===================================================== integration (expansion) */
+G('integration · counts (stages / species / abilities / trees / bosses)');
+ok(LEVELS.length >= 53, `stages >= 53 (got ${LEVELS.length})`);
+eq(LEVELS.filter((l) => l.regionId).length, 48, '48 region stages');
+eq(WORLD_REGIONS.length, 12, '12 regions');
+ok(SPECIES_COUNT >= 400, `species >= 400 (got ${SPECIES_COUNT})`);
+{
+  const all = listSpecies({});
+  eq(all.length, SPECIES_COUNT, 'listSpecies materialises every species');
+  eq(new Set(all.map((x) => x.id)).size, all.length, 'species ids unique');
+  eq(new Set(all.map((x) => x.nameAr)).size, all.length, 'species Arabic names unique');
+}
+ok(ABILITY_DEFS.length >= 50, `abilities >= 50 (got ${ABILITY_DEFS.length})`);
+eq(new Set(ABILITY_DEFS.map((a) => a.id)).size, ABILITY_DEFS.length, 'ability ids unique');
+eq(Object.keys(SKILL_PATHS).length, 3, 'exactly 3 skill trees');
+eq(SKILL_NODES.length, 30, '30 skill nodes');
+for (const path of Object.keys(SKILL_PATHS)) {
+  eq(SKILL_NODES.filter((n) => n.path === path).length, 10, `${path} tree has 10 nodes`);
+}
+eq(Object.keys(REGION_BOSSES).length, 12, '12 region bosses');
+ok(REGION_BOSS_PATTERNS.length >= 6, `>= 6 boss patterns (got ${REGION_BOSS_PATTERNS.join(',')})`);
+
+G('integration · region stages spawn bestiary species');
+{
+  const saveR = new SaveManager({ storage: 'memory' });
+  saveR.load();
+  saveR.data.progress.unlockedStages = LEVELS.length;
+  const expectedRegion = {
+    'forgotten-forest': 'forest', 'ash-valley': 'ash', 'hollow-mines': 'mines',
+    'crimson-land': 'crimson', 'drowned-kingdom': 'sunken',
+    'frozen-cathedral': 'frozen', 'cursed-library': 'library',
+    'shadow-world': 'shadow', 'old-castle': 'castle', 'deep-abyss': 'abyss',
+    'lost-gardens': 'gardens', 'broken-empire': 'empire',
+  };
+  for (const idx of [5, 9, 17, 29, 44, 52]) {
+    const playR = new PlayScene(makeGame(saveR));
+    playR.enter({ index: idx, checkpoint: -1 });
+    const species = playR.enemies.filter((e) => e.species);
+    eq(species.length, playR.enemies.length, `stage ${idx} (${playR.def.id}) all foes are species`);
+    ok(species.every((e) => e.species.region === expectedRegion[playR.def.regionId]),
+      `stage ${idx} species belong to region ${expectedRegion[playR.def.regionId]}`);
+    ok(species.every((e) => e.reward && e.reward.motes >= 1), `stage ${idx} species carry rewards`);
+    noThrow(() => playR.draw(makeCtx()), `stage ${idx} draws species bodies`);
+  }
+  // Authored stage: light variety, armoured lesson preserved.
+  const play0 = new PlayScene(makeGame(saveR));
+  play0.enter({ index: 0, checkpoint: -1 });
+  ok(play0.enemies.some((e) => e.species), 'stage 0 has light species variety');
+  ok(play0.enemies.some((e) => !e.species), 'stage 0 keeps authored foes');
+  const play2 = new PlayScene(makeGame(saveR));
+  play2.enter({ index: 2, checkpoint: -1 });
+  ok(play2.enemies.some((e) => e.kind === 'stalker' && !e.species), 'stalker armour lesson preserved');
+}
+
+G('integration · bestiary record + kill rewards in play');
+{
+  const saveB = new SaveManager({ storage: 'memory' });
+  saveB.load();
+  const playB = new PlayScene(makeGame(saveB));
+  playB.enter({ index: 5, checkpoint: -1 });
+  playB.state = 'play';
+  const foe = playB.enemies.find((e) => e.species);
+  ok(!!foe, 'region foe present');
+  foe.aggro = 1;
+  playB._recordSeen(foe);
+  ok(!!saveB.progress.bestiaryProgress.seen[foe.speciesId], 'recordSeen writes progress.bestiaryProgress.seen');
+  const motesBefore = saveB.progress.motes;
+  const stageMotesBefore = playB.stageMotes;
+  foe.hp = 1;
+  const killed = playB.damageEnemy(foe, 5, { source: 'bolt', pierce: true });
+  ok(killed && foe.dead, 'damageEnemy kills species foe');
+  eq(saveB.progress.bestiaryProgress.kills[foe.speciesId], 1, 'recordKill writes kills count');
+  ok(saveB.progress.motes > motesBefore, 'kill reward motes granted to save');
+  ok(playB.stageMotes > stageMotesBefore, 'kill reward motes counted in stage');
+  eq(listBestiary(saveB.progress.bestiaryProgress, {}).filter((e) => e.discovered).length, 1,
+    'menu listBestiary reads the same progress shape');
+  // Pure helpers agree with the save shape.
+  const seenRes = recordSeen({ seen: {}, kills: {} }, foe.speciesId);
+  ok(seenRes.isNew && seenRes.progress.seen[foe.speciesId], 'recordSeen pure helper');
+  const killRes = recordKill(seenRes.progress, foe.speciesId);
+  eq(killRes.kills, 1, 'recordKill pure helper');
+}
+
+G('integration · ability effects execute in play');
+{
+  const saveE = new SaveManager({ storage: 'memory' });
+  saveE.load();
+  for (const id of ['dash', 'clone_strike', 'chain_lightning', 'meteor_rain', 'time_slow', 'magnet_core', 'light_bearer', 'secret_sense']) {
+    saveE.unlockAbility(id);
+  }
+  saveE.setAbilityLevel('bolt', 2);
+  const gameE = makeGame(saveE);
+  const playE = new PlayScene(gameE);
+  playE.enter({ index: 5, checkpoint: -1 });
+  playE.state = 'play';
+  eq(playE.player.abilityLevels.bolt, 2, 'abilityLevels passed from save to player');
+  ok(playE.player.has('clone_strike'), 'unlocked abilities reach the player');
+  ok(playE.player.abilityStats.magnetRadius > 0, 'magnet stat active');
+  ok(playE.player.abilityStats.lightRadiusMul > 1, 'light radius stat active');
+  ok(playE.player.abilityStats.secretRadius > 0, 'secret sense stat active');
+
+  // Clone strike: delayed area damage at the dash origin.
+  const foeA = playE.enemies[0];
+  foeA.x = playE.player.x + 20; foeA.y = playE.player.y;
+  const hpA = foeA.hp;
+  playE.player.pendingEffects.push({ type: 'spawnClone', x: foeA.x, y: foeA.y, facing: 1, delay: 0.1, damage: 2, radius: 46 });
+  playE._consumeEffects();
+  eq(playE.pendingStrikes.length, 1, 'clone strike queued');
+  playE._updatePendingStrikes(0.2);
+  ok(foeA.hp < hpA || foeA.dead, 'clone strike damages foe');
+
+  // Chain lightning arcs beyond the first foe.
+  const foeB = playE.enemies[1];
+  const foeC = playE.enemies[2];
+  foeB.x = playE.player.x + 60; foeB.y = playE.player.y; foeB.hp = foeB.maxHp;
+  foeC.x = foeB.x + 60; foeC.y = foeB.y; foeC.hp = foeC.maxHp;
+  const hpC = foeC.hp;
+  playE.player.pendingEffects.push({ type: 'chainLightning', x: playE.player.x, y: playE.player.y, damage: 1, chains: 3, range: 170 });
+  playE._consumeEffects();
+  ok(foeC.hp < hpC || foeC.dead, 'chain lightning reaches a second foe');
+  ok(playE.fxLines.length >= 2, 'chain lightning draws arcs');
+
+  // Meteor rain telegraphs then strikes.
+  const foeD = playE.enemies[3];
+  foeD.x = playE.player.x + 40; foeD.y = playE.player.y; foeD.hp = foeD.maxHp;
+  const hpD = foeD.hp;
+  playE.player.pendingEffects.push({ type: 'meteorRain', x: playE.player.x, y: playE.player.y, count: 3, damage: 2, radius: 150 });
+  playE._consumeEffects();
+  ok(playE.pendingStrikes.length >= 3, 'meteors queued with telegraphs');
+  for (let i = 0; i < 10; i++) playE._updatePendingStrikes(0.2);
+  ok(foeD.hp < hpD || foeD.dead, 'meteor strikes damage foes');
+
+  // Status: burn ticks, freeze slows.
+  const foeE = playE.enemies[4];
+  foeE.hp = foeE.maxHp = 20;
+  playE._applyStatus(foeE, 'burn', 3, {});
+  playE._tickStatus(foeE, 1.1);
+  ok(foeE.hp < 20, 'burn status ticks damage');
+  playE._applyStatus(foeE, 'freeze', 2, { slow: 0.45 });
+  near(playE._statusSlow(foeE), 0.45, 1e-9, 'freeze status slows foe');
+
+  // Reflect damage strikes the nearest foe.
+  const foeF = playE.enemies[5];
+  foeF.x = playE.player.x + 30; foeF.y = playE.player.y; foeF.hp = foeF.maxHp = 20;
+  playE.player.pendingEffects.push({ type: 'reflectDamage', damage: 2, element: 'fire', status: 'burn', x: playE.player.x, y: playE.player.y });
+  playE._consumeEffects();
+  ok(foeF.hp < 20, 'reflect damage hits nearest foe');
+
+  // Time scale slows foes relative to the player.
+  const foeG = playE.enemies[6] || playE.enemies[0];
+  foeG.dead = false; foeG.aggro = 0;
+  const gx = foeG.x;
+  playE.player.timeScale = 0.2;
+  gameE.input.beginFrame();
+  playE.update(1 / 60);
+  ok(Math.abs(foeG.x - gx) < 3, 'timeScale slows enemy movement');
+  playE.player.timeScale = 1;
+}
+
+G('integration · pendingAttack fields reach projectiles');
+{
+  const saveP = new SaveManager({ storage: 'memory' });
+  saveP.load();
+  for (const id of ['piercing_bolt', 'split_bolt', 'homing_bolt', 'venom_bolt', 'charged_bolt']) {
+    saveP.unlockAbility(id);
+  }
+  const playP = new PlayScene(makeGame(saveP));
+  playP.enter({ index: 5, checkpoint: -1 });
+  playP.state = 'play';
+  playP.player.pendingAttack = {
+    x: playP.player.x + 10, y: playP.player.y, vx: 420, vy: 0, umbra: false,
+    damage: 3, crit: true, source: 'charged_bolt', scale: 1.9,
+    explosiveRadius: 46, pierce: true, split: 2, homingRate: 520,
+    element: 'venom', status: 'poison', statusDuration: 3,
+  };
+  playP._consumeAttack();
+  const live = playP.shots.pool.filter((p) => p.active);
+  eq(live.length, 3, 'split bolt spawns main + two companions');
+  const main = live.find((p) => p.explosiveRadius > 0);
+  ok(main && main.crit && main.pierce && main.armourPierce, 'crit/pierce fields on projectile');
+  eq(main.element, 'venom', 'element field on projectile');
+  eq(main.status, 'poison', 'status field on projectile');
+  ok(main.homingRate > 0, 'homingRate field on projectile');
+  ok(main.scale > 1.5, 'scale field on projectile');
+  // Explosion damages neighbours of the direct target.
+  const foeX = playP.enemies[0];
+  const foeY = playP.enemies[1];
+  foeX.x = playP.player.x + 100; foeX.y = playP.player.y;
+  foeY.x = foeX.x + 24; foeY.y = foeX.y; foeY.hp = foeY.maxHp = 20;
+  playP.onProjectileExplode({ ...main, x: foeX.x, y: foeX.y }, foeX);
+  ok(foeY.hp < 20, 'explosive bolt splashes neighbours');
+}
+
+G('integration · dynamic difficulty + nightmare');
+{
+  for (const difficulty of [0, 1, 2, 3]) {
+    for (const stageIndex of [0, 25, 52]) {
+      const d = computeDynamicDifficulty({
+        difficulty, stageIndex, abilityCount: 65, bossesDefeated: 15,
+        level: 30, deaths: 40, secretsFound: 50,
+      });
+      for (const key of Object.keys(DIFFICULTY_LIMITS)) {
+        const [lo, hi] = DIFFICULTY_LIMITS[key];
+        ok(d[key] >= lo && d[key] <= hi, `difficulty ${difficulty} stage ${stageIndex} ${key} within [${lo},${hi}]`);
+      }
+    }
+  }
+  const story = computeDynamicDifficulty({ difficulty: 0, stageIndex: 5 });
+  const nightmare = computeDynamicDifficulty({ difficulty: 3, stageIndex: 5 });
+  ok(nightmare.enemyHp > story.enemyHp, 'nightmare foes are tougher than story');
+  ok(nightmare.reward > story.reward, 'nightmare pays more');
+  eq(nightmare.nameAr, 'كابوس', 'nightmare Arabic name');
+
+  const saveN = new SaveManager({ storage: 'memory' });
+  saveN.load();
+  saveN.setSetting('difficulty', 3);
+  const playN = new PlayScene(makeGame(saveN));
+  playN.enter({ index: 5, checkpoint: -1 });
+  eq(playN.difficulty.difficulty, 3, 'play reads nightmare difficulty');
+  const saveS = new SaveManager({ storage: 'memory' });
+  saveS.load();
+  saveS.setSetting('difficulty', 0);
+  const playS = new PlayScene(makeGame(saveS));
+  playS.enter({ index: 5, checkpoint: -1 });
+  const hpN = playN.enemies.reduce((a, e) => a + e.maxHp, 0);
+  const hpS = playS.enemies.reduce((a, e) => a + e.maxHp, 0);
+  ok(hpN > hpS, 'nightmare stage foes have more total hp than story');
+  // Pause settings cycle through all four difficulties.
+  const rows = playN._pauseSettingsRows();
+  ok(rows[0].value === 'كابوس', 'pause shows nightmare');
+  rows[0].action();
+  eq(saveN.settings.difficulty, 0, 'pause difficulty wraps nightmare -> story');
+}
+
+G('integration · region bosses guard fourth stages');
+{
+  const saveRB = new SaveManager({ storage: 'memory' });
+  saveRB.load();
+  saveRB.data.progress.unlockedStages = LEVELS.length;
+  for (let idx = 8; idx < LEVELS.length; idx += 4) {
+    const gameRB = makeGame(saveRB);
+    const playRB = new PlayScene(gameRB);
+    playRB.enter({ index: idx, checkpoint: -1 });
+    ok(!!playRB.regionBossId, `stage ${idx} has a region guardian`);
+    eq(playRB.portal.active, false, `stage ${idx} portal sealed until guardian falls`);
+    playRB.state = 'play';
+    playRB.player.x = playRB.regionBossTrigger.x + 10;
+    playRB.player.y = playRB.portal.y - 20;
+    let threw = null;
+    try {
+      for (let i = 0; i < 420; i++) {
+        gameRB.input.beginFrame();
+        playRB.update(1 / 60);
+        if (playRB.state === 'bossIntro') playRB.state = 'play';
+        if (playRB.player.dead) { playRB.player.hp = 5; playRB.player.dead = false; playRB.state = 'play'; }
+        if (i % 60 === 0) playRB.draw(gameRB.ctx);
+      }
+    } catch (e) { threw = e; }
+    ok(!threw && playRB.boss && playRB.boss.regionBoss,
+      `stage ${idx} guardian spawns and fights${threw ? ` — ${threw.message}` : ''}`);
+    ok(playRB.boss.maxHp >= 30, `stage ${idx} guardian has a real health bar pool`);
+  }
+  // Defeat rewards: relic + ability + skill point, portal opens.
+  const playK = new PlayScene(makeGame(saveRB));
+  playK.enter({ index: 8, checkpoint: -1 });
+  playK.state = 'play';
+  playK.player.x = playK.regionBossTrigger.x + 10;
+  playK.player.y = playK.portal.y - 20;
+  playK._updateBossTrigger();
+  playK.state = 'play';
+  const pointsBefore = saveRB.progress.skills.points;
+  playK.boss.invuln = 0;
+  playK.damageBoss(9999, { source: 'bolt' });
+  ok(playK.bossDefeated, 'guardian defeat registered');
+  eq(playK.portal.active, true, 'portal opens after guardian defeat');
+  ok(saveRB.progress.relics.includes('relic-forgotten-forest'), 'relic granted');
+  ok(saveRB.hasAbility('secret_sense'), 'guardian ability granted');
+  ok(saveRB.progress.skills.points > pointsBefore, 'skill point granted');
+  ok(saveRB.progress.bestiaryProgress.kills['bst-forest-legendary-1'] >= 1,
+    'guardian recorded in bestiary');
+  // Original bosses untouched.
+  eq(Object.keys(BOSSES).length, 3, 'three original bosses remain');
+  ok(spawnRegionBoss('ash-valley', { x: 0, y: 0, arena: { left: -200, right: 200, groundY: 100 } }),
+    'spawnRegionBoss works standalone');
+}
+
+G('integration · save v4 expanded profile');
+{
+  const saveV = new SaveManager({ storage: 'memory' });
+  saveV.load();
+  ok(saveV.progress.bestiaryProgress && saveV.progress.bestiaryProgress.seen,
+    'default profile has bestiaryProgress');
+  saveV.recordBestiarySeen('bst-ash-normal-1');
+  saveV.recordBestiaryKill('bst-ash-normal-1');
+  eq(saveV.progress.bestiaryProgress.kills['bst-ash-normal-1'], 1, 'save recordBestiaryKill');
+  // Legacy menu shapes migrate: skillState, skills array, equipped, grantedAbilities.
+  const legacy = JSON.parse(JSON.stringify(saveV.data));
+  legacy.progress.skillState = { points: 3, spent: 1, unlocked: ['war_might'] };
+  delete legacy.progress.skills;
+  legacy.progress.equipped = { cloak: 'void_cloak_item', charm: 'crown_shard' };
+  legacy.progress.grantedAbilities = ['heavy_bolt'];
+  legacy.progress.bestiaryProgress = { seen: { 'bst-ash-normal-1': 5, bogus: 9 }, kills: { 'bst-ash-normal-1': 2 } };
+  const saveL = new SaveManager({ storage: 'memory' });
+  const imported = saveL.importProfile(JSON.stringify(legacy));
+  ok(imported.ok, 'legacy profile imports');
+  eq(saveL.progress.skills.points, 3, 'skillState migrated to skills');
+  eq(saveL.progress.skills.unlocked[0], 'war_might', 'skill nodes migrated');
+  eq(saveL.progress.equipment.armor, 'void_cloak_item', 'equipped.cloak migrated to equipment.armor');
+  eq(saveL.progress.equipment.trinket, 'crown_shard', 'equipped.charm migrated to equipment.trinket');
+  ok(saveL.hasAbility('heavy_bolt'), 'grantedAbilities migrated');
+  ok(!('bogus' in saveL.progress.bestiaryProgress.seen), 'bestiaryProgress sanitised');
+  eq(saveL.progress.bestiaryProgress.kills['bst-ash-normal-1'], 2, 'bestiary kills preserved');
+  // awardProgressSkillPoints is idempotent.
+  const saveA2 = new SaveManager({ storage: 'memory' });
+  saveA2.load();
+  saveA2.data.progress.clearedStages = ['ashen', 'glow', 'cistern'];
+  const first = saveA2.awardProgressSkillPoints();
+  const second = saveA2.awardProgressSkillPoints();
+  ok(first > 0 && second === 0, 'skill points awarded exactly once');
+}
+
+G('integration · menu skills / map / inventory unification');
+{
+  const saveM2 = new SaveManager({ storage: 'memory' });
+  saveM2.load();
+  saveM2.data.progress.unlockedStages = LEVELS.length;
+  saveM2.data.progress.clearedStages = ['ashen', 'glow', 'cistern', 'tower'];
+  saveM2.awardProgressSkillPoints();
+  const gameM2 = makeGame(saveM2);
+  gameM2.externalData = { bestiary: bestiaryModule, regions: regionsModule, abilities: abilitiesModule };
+  const menu2 = new MenuScene(gameM2);
+  menu2.enter({ screen: 'main' });
+  // World map region nodes use stage base 5.
+  menu2._refreshWorldMap();
+  const regionNodes = menu2.worldMap.nodes.filter((n) => String(n.id).startsWith('region:'));
+  ok(regionNodes.length >= 48, `world map has region stage nodes (got ${regionNodes.length})`);
+  ok(regionNodes.every((n) => n.stageIndex >= 5 && n.stageIndex < LEVELS.length),
+    'region node stage indices within LEVELS');
+  eq(Math.min(...regionNodes.map((n) => n.stageIndex)), 5, 'first region stage index is 5');
+  // Skill purchase through the menu lands in the canonical save shape.
+  const trees = menu2._skillTrees();
+  const node = trees[0].nodes.find((n) => n.id === 'war_might');
+  ok(node && node.state === 'buyable', 'first warrior node buyable with progress points');
+  const pointsBefore = saveM2.progress.skills.points;
+  menu2._buySkill(node);
+  ok(saveM2.progress.skills.unlocked.includes('war_might'), 'menu purchase writes progress.skills.unlocked');
+  ok(saveM2.progress.skills.points < pointsBefore, 'menu purchase spends points');
+  ok(saveM2.hasAbility('heavy_bolt'), 'menu purchase grants the ability');
+  ok(!Array.isArray(saveM2.progress.skills), 'progress.skills stays an object');
+  // And the granted ability is live in gameplay.
+  const playM = new PlayScene(makeGame(saveM2));
+  playM.enter({ index: 5, checkpoint: -1 });
+  ok(playM.player.has('heavy_bolt'), 'purchased ability active in play');
+  ok(playM.player.abilityStats.boltDamageBonus >= 1, 'purchased ability affects stats');
+  // Inventory equip writes equipment slots PlayScene reads.
+  saveM2.unlockAbility('dash');
+  const items = menu2._inventoryItems();
+  const cloak = items.find((i) => i.id === 'void_cloak_item');
+  ok(cloak.owned, 'void cloak owned after dash unlock');
+  menu2._toggleEquip(cloak);
+  eq(saveM2.progress.equipment.armor, 'void_cloak_item', 'menu equip writes equipment.armor');
+  const playEq = new PlayScene(makeGame(saveM2));
+  playEq.enter({ index: 5, checkpoint: -1 });
+  playEq.state = 'play';
+  const hpEq = playEq.player.hp;
+  playEq.hurtPlayer(1, 1);
+  eq(playEq.player.hp, hpEq, 'void cloak ward negates a hit in play');
+  // Quests reflect bestiary + region bosses.
+  saveM2.recordBestiarySeen('bst-forest-normal-1');
+  saveM2.addRelic('relic-forgotten-forest');
+  const quests = menu2._questEntries();
+  ok(quests.some((q) => q.id === 'bestiary' && q.progress >= 1), 'bestiary quest progresses');
+  ok(quests.some((q) => q.id === 'region-bosses' && q.progress >= 1), 'region boss quest progresses');
+  ok(quests.some((q) => q.lore && q.id === 'lore:8'), 'region lore entries exist');
+}
+
+G('integration · weather, fast travel, quests in play');
+{
+  const saveW = new SaveManager({ storage: 'memory' });
+  saveW.load();
+  const playW = new PlayScene(makeGame(saveW));
+  playW.enter({ index: 28, checkpoint: -1 }); // frozen cathedral stage 4
+  eq(playW.backdrop.weather, 'snow', 'frozen biome weather is snow');
+  const playRain = new PlayScene(makeGame(saveW));
+  playRain.enter({ index: 21, checkpoint: -1 }); // drowned kingdom
+  eq(playRain.backdrop.weather, 'rain', 'drowned biome weather is rain');
+  noThrow(() => { playW.backdrop.update(1 / 60, playW.cam); playW.draw(makeCtx()); },
+    'snow weather updates and draws');
+  // Entering attunes fast travel; pause row can launch another point.
+  ok(saveW.progress.fastTravel.unlocked.includes(playW.def.id), 'stage entry attunes fast travel');
+  const row = playW._fastTravelRow();
+  ok(row && typeof row.action === 'function', 'pause fast-travel row exists');
+  // Checkpoint lighting attunes + quests sync.
+  playW.state = 'play';
+  const cp = playW.checkpoints[0];
+  if (cp) {
+    playW.player.x = cp.x; playW.player.y = cp.y;
+    playW._updateProps(1 / 60);
+    ok(cp.lit, 'checkpoint lights on touch');
+  }
+  playW._syncQuests();
+  ok(!!saveW.progress.quests.main, 'quests written to save');
+  ok(!!saveW.progress.quests.bestiary, 'bestiary quest written to save');
+}
+
 
 /* =========================================================== summary */
 console.log('\n' + '─'.repeat(52));
