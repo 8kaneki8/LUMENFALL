@@ -22,7 +22,11 @@ export class Camera {
     this.lookAheadAmount = 28;
     this.deadzone = { x: 8, y: 14 };
     this.trauma = 0;         // 0..1, decays; shake magnitude = trauma^2
-    this.shakeMax = 14;
+    this.shakeMax = 14;      // base magnitude at shakeScale 1 (unscaled)
+    // Accessibility multiplier 0..1, injected via setShakeScale/applySettings
+    // (plain values only — camera never imports the save, so no cycle).
+    // Default 1 preserves legacy behaviour until play wires the setting.
+    this.shakeScale = 1;
     this.kickX = 0;
     this.kickY = 0;
     this.rot = 0;
@@ -50,12 +54,46 @@ export class Camera {
     if (instant) this.zoom = z;
   }
 
+  /**
+   * Accessibility: set the screen-shake multiplier (settings.shake, 0..1).
+   * 0 disables shake AND kick immediately, mid-trauma included; invalid
+   * values keep the current scale. Returns the applied scale.
+   * Integration: keep shakeMax at its base (14) and call this instead of
+   * pre-multiplying shakeMax, or the setting would be applied twice.
+   */
+  setShakeScale(scale) {
+    if (typeof scale === 'boolean' || scale == null || scale === '') return this.shakeScale;
+    const n = Number(scale);
+    if (!Number.isFinite(n)) return this.shakeScale;
+    this.shakeScale = clamp(n, 0, 1);
+    if (this.shakeScale === 0) {
+      this.trauma = 0;
+      this._shakeOff.x = 0; this._shakeOff.y = 0;
+      this.kickX = 0; this.kickY = 0;
+    }
+    return this.shakeScale;
+  }
+
+  /** Apply a plain settings object ({ shake } or { screenShake }). */
+  applySettings(settings) {
+    if (settings && typeof settings === 'object') {
+      this.setShakeScale(settings.shake ?? settings.screenShake);
+    }
+    return this.shakeScale;
+  }
+
   /** Add trauma for shake. Values are clamped so stacking cannot explode. */
-  addTrauma(amount) { this.trauma = clamp(this.trauma + amount, 0, 1); }
+  addTrauma(amount) {
+    if (this.shakeScale === 0) return;
+    this.trauma = clamp(this.trauma + amount, 0, 1);
+  }
   shake(amount) { this.addTrauma(amount); }
 
   /** Directional impulse (e.g. recoil from firing, or a boss slam). */
-  kick(dx, dy) { this.kickX += dx; this.kickY += dy; }
+  kick(dx, dy) {
+    if (this.shakeScale === 0) return;
+    this.kickX += dx; this.kickY += dy;
+  }
 
   flashScreen(color, strength = 0.5, decay = 3) {
     this.flash = { color, a: strength, decay };
@@ -115,9 +153,10 @@ export class Camera {
     this.rot = damp(this.rot, this.rotTarget, 6, dt);
 
     // Shake from trauma, sampled at two frequencies for an organic wobble.
-    if (this.trauma > 0.001) {
+    // shakeScale multiplies displacement linearly: 0.5 = half the pixels.
+    if (this.trauma > 0.001 && this.shakeScale > 0) {
       const s = this.trauma * this.trauma;
-      const mag = this.shakeMax * s;
+      const mag = this.shakeMax * this.shakeScale * s;
       const a = this._t * 46.3;
       this._shakeOff.x = (Math.sin(a * 1.13) * 0.6 + Math.sin(a * 2.71) * 0.4) * mag;
       this._shakeOff.y = (Math.sin(a * 1.71 + 1.3) * 0.6 + Math.sin(a * 3.31 + 0.7) * 0.4) * mag;
@@ -147,9 +186,9 @@ export class Camera {
   get shakeX() { return this._shakeOff.x; }
   get shakeY() { return this._shakeOff.y; }
 
-  /** Final integer-ish translation including shake + kick. */
-  get renderX() { return this.x + this._shakeOff.x + this.kickX; }
-  get renderY() { return this.y + this._shakeOff.y + this.kickY; }
+  /** Final translation including shake + accessibility-scaled kick. */
+  get renderX() { return this.x + this._shakeOff.x + this.kickX * this.shakeScale; }
+  get renderY() { return this.y + this._shakeOff.y + this.kickY * this.shakeScale; }
 
   /** Apply the camera transform; caller must ctx.save()/restore(). */
   apply(ctx) {

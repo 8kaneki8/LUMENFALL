@@ -641,6 +641,9 @@ export function computeDynamicDifficulty(input = {}) {
   const deaths = clamp(Number(input.deaths ?? 0) || 0, 0, 999);
   const secrets = clamp(Number(input.secretsFound ?? input.secrets ?? 0) || 0, 0, 999);
   const ngPlus = clamp(Math.round(Number(input.ngPlus ?? 0) || 0), 0, 99);
+  // تدرج NG+ متناقص العائد: الدورة الأولى كاملة الأثر، ثم يتباطأ النمو
+  // (NG+3 ≈ ضعف NG+1 لا ثلاثة أضعاف) حتى لا يصطدم كل شيء بالسقوف مبكرًا.
+  const ngScale = Math.log1p(ngPlus) / Math.LN2;
 
   // تقدم اللاعب يرفع التحدي بلطف شديد وبسقف، والموت المتكرر يخفف قليلًا (رحمة محدودة).
   const power = clamp(abilities * 0.004 + bosses * 0.012 + (level - 1) * 0.006, 0, 0.22);
@@ -651,11 +654,11 @@ export function computeDynamicDifficulty(input = {}) {
     difficulty: diffId, key: base.key, nameAr: base.nameAr,
     ngPlus,
     // NG+: كل دورة ترفع الصحة/الضرر/المكافأة بحدود السقوف نفسها.
-    enemyHp: lim(base.enemyHp * (1 + stageScale + power - mercy + ngPlus * 0.35), 'enemyHp'),
-    enemyDamage: lim(base.enemyDamage * (1 + stageScale * 0.5 + power * 0.5 - mercy + ngPlus * 0.18), 'enemyDamage'),
-    enemySpeed: lim(base.enemySpeed * (1 + stageScale * 0.25 + power * 0.2 + ngPlus * 0.03), 'enemySpeed'),
-    bossHp: lim(base.bossHp * (1 + stageScale * 0.6 + power * 0.7 - mercy * 0.5 + ngPlus * 0.4), 'bossHp'),
-    reward: lim(base.reward * (1 + clamp(secrets * 0.01, 0, 0.2) + stageScale * 0.3 + ngPlus * 0.25), 'reward'),
+    enemyHp: lim(base.enemyHp * (1 + stageScale + power - mercy + ngScale * 0.35), 'enemyHp'),
+    enemyDamage: lim(base.enemyDamage * (1 + stageScale * 0.5 + power * 0.5 - mercy + ngScale * 0.18), 'enemyDamage'),
+    enemySpeed: lim(base.enemySpeed * (1 + stageScale * 0.25 + power * 0.2 + ngScale * 0.03), 'enemySpeed'),
+    bossHp: lim(base.bossHp * (1 + stageScale * 0.6 + power * 0.7 - mercy * 0.5 + ngScale * 0.4), 'bossHp'),
+    reward: lim(base.reward * (1 + clamp(secrets * 0.01, 0, 0.2) + stageScale * 0.3 + ngScale * 0.25), 'reward'),
   });
 }
 

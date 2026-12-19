@@ -42,6 +42,7 @@ export class Particles {
     this.cursor = 0;
     this.live = 0;
     this.timeScale = 1;
+    this.density = 1; // جودة الجسيمات: 0.5 خفيف · 1 كامل (من الإعدادات)
   }
 
   _blank() {
@@ -80,7 +81,7 @@ export class Particles {
   emit(name, x, y, opts = {}) {
     const P = PRESETS[name];
     if (!P) return;
-    const count = Math.max(1, Math.round((opts.count ?? P.count) * (opts.countScale ?? 1)));
+    const count = Math.max(1, Math.round((opts.count ?? P.count) * (opts.countScale ?? 1) * clamp(this.density ?? 1, 0.25, 1)));
     const dir = opts.dir ?? P.dir ?? 0;
     const spread = opts.spread ?? P.spread ?? 0;
     for (let i = 0; i < count; i++) this.spawn(name, P, x, y, dir, spread, opts);
@@ -190,6 +191,8 @@ export class Particles {
 
   draw(ctx, cam = null) {
     let additive = null;
+    let lastColor = null;
+    let lastAlpha = -1;
     ctx.save();
     for (const p of this.pool) {
       if (!p.active) continue;
@@ -198,8 +201,10 @@ export class Particles {
         ctx.globalCompositeOperation = p.additive ? 'lighter' : 'source-over';
         additive = p.additive;
       }
-      ctx.globalAlpha = clamp(p.a, 0, 1);
-      ctx.fillStyle = p.colorStr;
+      // تقليل تغييرات حالة الكانفس في الحلقة الساخنة: ألفا مكمّاة ولون مخزّن.
+      const alpha = Math.round(clamp(p.a, 0, 1) * 32) / 32;
+      if (alpha !== lastAlpha) { ctx.globalAlpha = alpha; lastAlpha = alpha; }
+      if (p.colorStr !== lastColor) { ctx.fillStyle = p.colorStr; lastColor = p.colorStr; }
       if (p.hasRot) {
         ctx.save();
         ctx.translate(p.x, p.y);

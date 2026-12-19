@@ -1336,7 +1336,7 @@ G('contact damage · ordinary hits scale with difficulty, capped');
     'story play scene never raises contact damage');
 }
 
-G('secret rooms · fake-floor rooms in every region stage');
+G('secret rooms · fake-floor rooms in every stage');
 {
   let rooms = 0, cachesInRooms = 0;
   for (const def of LEVELS) {
@@ -1366,7 +1366,7 @@ G('secret rooms · fake-floor rooms in every region stage');
       eq(def.secrets, parsed.caches.length, `${def.id} secrets count matches caches`);
     }
   }
-  eq(rooms, 48, '48 secret rooms (one per region stage)');
+  eq(rooms, 53, '53 secret rooms (one per stage)');
   for (const def of LEVELS) {
     eq(def.secrets, parseLevel(def).caches.length, `${def.id} declared secrets match actual caches`);
   }
@@ -1379,7 +1379,7 @@ G('secret rooms · fake-floor rooms in every region stage');
     tunedFoe.reset();
     eq(tunedFoe.dmg, tunedFoe.tunedDmg, 'enemy reset keeps difficulty-tuned contact damage');
   }
-  eq(cachesInRooms, 48, 'every secret room cache is reachable data');
+  eq(cachesInRooms, 53, 'every secret room cache is reachable data');
   // Fake wall renders without throwing and is not a spawn char.
   const tmF = new TileMap(['#####', '#FFF#', '#####'], {});
   ok(tmF.isFakeWall(2, 1) && !tmF.isSolid(2, 1), 'fake wall tile passable in isolation');
@@ -1406,6 +1406,127 @@ G('secret rooms · fake-floor rooms in every region stage');
   eq(bossStory.chargeDmg, 1, 'story boss charge softens to 1');
   eq(bossNight.contactDmg, 2, 'nightmare boss contact becomes 2');
   eq(bossNight.chargeDmg, 3, 'nightmare boss charge becomes 3');
+}
+
+
+/* ==================================================== npcs + side quests */
+{
+  G('npcs · branching Arabic dialogue and side quests');
+  const npcMod = await import('../src/core/npcs.js');
+  eq(npcMod.validateNpcData().length, 0, 'npc data validates');
+  ok(npcMod.NPC_DEFS.length >= 12, `at least 12 NPCs (${npcMod.NPC_DEFS.length})`);
+  eq(npcMod.SIDE_QUESTS.length, npcMod.NPC_DEFS.length, 'one side quest per NPC');
+  for (const npc of npcMod.NPC_DEFS) {
+    ok(hasArabic(npc.nameAr), `${npc.id} Arabic name`);
+    ok(LEVELS.some((l) => l.id === npc.stageId), `${npc.id} stage exists`);
+  }
+  let st = npcMod.createNpcState();
+  const first = npcMod.NPC_DEFS[0];
+  let r = npcMod.startDialogue(st, first.id);
+  ok(r.ok && r.node.choices.length >= 3, 'dialogue opens with branching choices');
+  st = r.state;
+  r = npcMod.advanceDialogue(st, r.session, 'ask-quest'); st = r.state;
+  r = npcMod.advanceDialogue(st, r.session, 'accept'); st = r.state;
+  eq(npcMod.questPhase(st, first.questId), 'active', 'quest accepted via dialogue');
+  const q = npcMod.getSideQuest(first.questId);
+  const prog = npcMod.recordQuestProgress(st, {
+    type: q.objective.type, target: q.objective.target,
+    stageId: q.objective.stageId, regionId: q.objective.regionId,
+    amount: q.objective.count,
+  });
+  st = prog.state;
+  eq(npcMod.questPhase(st, first.questId), 'ready', 'quest ready after objective');
+  ok(prog.effects.some((e) => e.type === 'questReady'), 'questReady effect emitted');
+  const done = npcMod.completeQuest(st, first.questId);
+  ok(done.ok && done.effects.some((e) => e.type === 'grantReward'), 'quest completion grants reward once');
+  ok(!npcMod.completeQuest(done.state, first.questId).ok, 'quest reward not duplicated');
+  // PlayScene integration: NPC present in stage 0, dialogue opens.
+  const saveN = new SaveManager({ storage: 'memory' }); saveN.load();
+  const playN = new PlayScene(makeGame(saveN));
+  playN.enter({ index: 0, checkpoint: -1 }); playN.state = 'play';
+  ok(playN.npcs.length >= 1, 'NPC spawned in first stage');
+  playN.player.x = playN.npcs[0].x; playN.player.y = playN.npcs[0].y;
+  ok(playN._tryTalk() && !!playN.dialogue, 'talk interaction opens dialogue');
+  noThrow(() => playN._drawDialogue(makeCtx()), 'dialogue draws RTL panel');
+  noThrow(() => playN._drawNpcs(makeCtx()), 'NPC draws');
+}
+
+/* ==================================================== dynamic events */
+{
+  G('dynamic events · ambush treasure weather challenge');
+  const evMod = await import('../src/core/events.js');
+  eq(evMod.validateEventData().length, 0, 'event data validates');
+  eq(evMod.EVENT_DEFS.reduce((a, d) => a + d.weight, 0), 100, 'event weights sum to 100');
+  let st = evMod.createEventState();
+  const ctx = { stageId: 'glow', stageIndex: 5, stageElapsedSec: 120, playerHpFrac: 1, difficulty: 1 };
+  // Grace period blocks events.
+  eq(evMod.rollDynamicEvent(st, { ...ctx, stageElapsedSec: 5 }, () => 0, 100).event, null,
+    'no event during stage grace');
+  // Low HP blocks hostile kinds.
+  const lowKinds = evMod.eligibleEventKinds(st, { ...ctx, playerHpFrac: 0.1 }, 100).map((e) => e.kind);
+  ok(!lowKinds.includes('ambush') && !lowKinds.includes('challenge'), 'no hostile event at low HP');
+  // Forced roll starts an event; cooldown blocks the next.
+  const rolled = evMod.rollDynamicEvent(st, ctx, () => 0, 1000);
+  ok(!!rolled.event && hasArabic(rolled.notificationAr), 'event rolls with Arabic notification');
+  st = rolled.state;
+  eq(evMod.rollDynamicEvent(st, ctx, () => 0, 1010).event, null, 'active event blocks another');
+  const doneEv = evMod.completeDynamicEvent(st, 'success', 1020, rolled.event.id);
+  ok(doneEv.ok, 'event completes');
+  st = doneEv.state;
+  eq(evMod.rollDynamicEvent(st, ctx, () => 0, 1030).event, null, 'global cooldown blocks immediate reroll');
+  // Expiry path.
+  const rolled2 = evMod.rollDynamicEvent(st, ctx, () => 0, 2000);
+  const ticked = evMod.tickDynamicEvents(rolled2.state, 2000 + 10000);
+  eq(ticked.expired.length, 1, 'event expires after duration');
+  // PlayScene integration: ambush spawns foes, treasure collectible.
+  const saveE = new SaveManager({ storage: 'memory' }); saveE.load();
+  const playE = new PlayScene(makeGame(saveE));
+  playE.enter({ index: 5, checkpoint: -1 }); playE.state = 'play';
+  const before = playE.enemies.length;
+  playE._startEventFx({
+    id: 'event-test', kind: 'ambush', notificationAr: 'كمين!',
+    params: { enemyCount: 3 }, reward: { motes: 10, xp: 5, items: {} },
+    startedAtSec: 0, expiresAtSec: 60,
+  });
+  ok(playE.enemies.length > before, 'ambush spawns enemies in play');
+  playE.eventState.active = {
+    id: 'event-test', kind: 'ambush', stageIndex: 5, startedAtSec: 0,
+    expiresAtSec: 9999, params: {}, reward: { motes: 10, xp: 5, items: {} }, notificationAr: 'كمين!',
+  };
+  playE._finishEvent('success');
+  ok(!playE.eventState.active && !playE.eventFx, 'event finish clears state');
+}
+
+/* ==================================================== accessibility + balance + perf */
+{
+  G('accessibility · text scale, contrast, shake migration');
+  const saveA = new SaveManager({ storage: 'memory' }); saveA.load();
+  eq(saveA.settings.textScale, 1, 'default text scale 1');
+  eq(saveA.settings.highContrast, false, 'default high contrast off');
+  saveA.setSetting('textScale', 9);
+  eq(saveA.settings.textScale, 1.4, 'text scale clamped to 1.4');
+  saveA.setSetting('shake', 0);
+  eq(saveA.settings.shake, 0, 'shake can be fully off');
+  const oldProfile = makeDefaultProfile();
+  delete oldProfile.settings.textScale; delete oldProfile.settings.highContrast;
+  const migrated = sanitizeProfile(JSON.parse(JSON.stringify(oldProfile)));
+  eq(migrated.settings.textScale, 1, 'old save migrates textScale');
+  eq(migrated.settings.highContrast, false, 'old save migrates highContrast');
+  // NG+ diminishing returns + caps.
+  const ng1 = computeDynamicDifficulty({ difficulty: 1, stageIndex: 0, ngPlus: 1 });
+  const ng3 = computeDynamicDifficulty({ difficulty: 1, stageIndex: 0, ngPlus: 3 });
+  const ng9 = computeDynamicDifficulty({ difficulty: 3, stageIndex: 52, ngPlus: 9 });
+  ok(ng3.enemyHp > ng1.enemyHp, 'NG+3 tougher than NG+1');
+  ok(ng3.enemyHp - ng1.enemyHp < ng1.enemyHp - computeDynamicDifficulty({ difficulty: 1, stageIndex: 0 }).enemyHp + 0.01,
+    'NG+ scaling has diminishing returns');
+  ok(ng9.enemyDamage <= DIFFICULTY_LIMITS.enemyDamage[1], 'nightmare NG+ damage capped');
+  ok(ng9.enemyHp <= DIFFICULTY_LIMITS.enemyHp[1], 'nightmare NG+ hp capped');
+  // Particle density quality.
+  const parts = new Particles();
+  parts.density = 0.5;
+  parts.emit('nova', 0, 0, { count: 40 });
+  const liveHalf = parts.pool.filter((p) => p.active).length;
+  ok(liveHalf <= 21, `half density emits ~half particles (${liveHalf})`);
 }
 
 

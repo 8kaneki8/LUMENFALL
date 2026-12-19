@@ -26,6 +26,9 @@ export const UI = {
   violet: '#c9a6ff',
   font: '"Segoe UI", Inter, system-ui, -apple-system, sans-serif',
   mono: 'ui-monospace, Consolas, "SF Mono", monospace',
+  // إمكانية وصول (تُضبط من الإعدادات كل إطار): حجم نص وتباين عالٍ.
+  textScale: 1,
+  highContrast: false,
 };
 
 /** Letter-spaced text with optional glow. */
@@ -38,6 +41,12 @@ export function text(ctx, str, x, y, opts = {}) {
   // Arabic must be drawn as one shaped run: per-character letter-spacing
   // would sever letter joining and reverse the reading order.
   if (hasArabic(str)) { letter = 0; font = '"Segoe UI", Tahoma, system-ui, sans-serif'; }
+  size *= clamp(UI.textScale || 1, 0.85, 1.4);
+  if (UI.highContrast) {
+    if (color === UI.dim) color = '#c3cbe4';
+    else if (color === UI.faint) color = '#9fb0d0';
+    shadow = Math.max(shadow, 3);
+  }
   ctx.save();
   ctx.globalAlpha *= alpha;
   ctx.font = `${weight} ${size}px ${font}`;

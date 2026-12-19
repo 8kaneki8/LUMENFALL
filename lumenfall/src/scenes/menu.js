@@ -573,6 +573,8 @@ export class MenuScene {
       this._toggleRow(this.tr('aimAssist'), 'aimAssist'),
       { label: this.tr('dodgeWindow'), get value() { return `${Math.round(self.save.settings.dodgeWindow * 100)}%`; }, onLeft: () => this._adjustDodgeWindow(-0.1), onRight: () => this._adjustDodgeWindow(0.1) },
       this._toggleRow(this.tr('reducedFlashes'), 'reducedFlashes'),
+      this._numRow(this.tr('textScale'), 'textScale', 0.1),
+      this._toggleRow(this.tr('highContrast'), 'highContrast'),
       this._toggleRow(this.tr('showFps'), 'showFps'),
       { label: this.tr('mobileControls'), onConfirm: () => this._goto('mobile') },
       { label: this.tr('fullscreen'), value: '⤢', onConfirm: () => this._toggleFullscreen() },
@@ -699,7 +701,8 @@ export class MenuScene {
   }
 
   _nudge(key, d) {
-    const v = clamp(Math.round((this.save.settings[key] + d) * 100) / 100, 0, 1);
+    const [lo, hi] = key === 'textScale' ? [0.85, 1.4] : [0, 1];
+    const v = clamp(Math.round((this.save.settings[key] + d) * 100) / 100, lo, hi);
     this.save.setSetting(key, v);
     if (key === 'music' || key === 'sfx' || key === 'ambient' || key === 'master') this.audio.setVolume(key, v);
     if (key === 'shake') this.audio.playSfx('hit', { vol: 0.4 });

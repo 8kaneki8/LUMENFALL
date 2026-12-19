@@ -1,6 +1,8 @@
 /**
  * LUMENFALL :: world/levels.js
  * Five hand-authored stages described as compact, data-driven operation lists.
+ * Each carries two secrets: an authored cache plus a fake-floor secretRoom
+ * vault under the main floor, like every generated region stage.
  * Twelve generated regions (world/regions.js) append 48 more stages after them.
  * A builder turns the ops into an ASCII tile grid (consumed by TileMap) plus a
  * structured object layer (enemies, props, platforms, hazards, triggers).
@@ -90,8 +92,11 @@ function applyOp(op, b, W, H, level) {
       // المدخل الوهمي في السقف (بلاطتان) فوق منصات الخروج.
       b.put(x + 3, ft, 'F');
       b.put(x + 4, ft, 'F');
-      // منصتا خروج متدرجتان (قفزة واحدة لكل درجة).
-      b.rect(x + 4, ft + 3, 2, 1, '=');
+      // منصتا خروج متدرجتان (قفزة واحدة لكل درجة). في المراحل الضحلة
+      // (عمق 4: البرج والقمة) المنصة السفلية تقع في قاع الخريطة، فتُحذف
+      // ويبقى القاع صلبًا — وإلا أسقطك النزول عبرها خارج العالم، والمنصة
+      // العلوية وحدها تكفي قفزة من القاع.
+      if (ft + 3 < H - 1) b.rect(x + 4, ft + 3, 2, 1, '=');
       b.rect(x + 2, ft + 1, 2, 1, '=');
       // المكافأة: مخبأ سري + جمرات.
       b.put(x + w - 2, H - 2, 'c');
@@ -219,7 +224,7 @@ export const LEVELS = [
     parMs: 82000,
     targetMotes: 46,
     ability: null,
-    secrets: 1,
+    secrets: 2, // مخبأ ظاهر + مخبأ الغرفة السرية تحت الأرضية
     hint: 'Move with A / D · Jump with SPACE · Attack with LEFT CLICK',
     ops: [
       F(0, 128, 16),
@@ -288,6 +293,9 @@ export const LEVELS = [
       { o: 'bloom', x: 119, y: 15 },
       { o: 'portal', x: 126, y: 15 },
       { o: 'motes', x: 120, y: 13, step: 1, count: 3 },
+
+      // --- secret room: fake-floor vault under the flyer climb
+      { o: 'secretRoom', x: 95, floorTop: 16, w: 8 },
     ],
   },
 
@@ -305,7 +313,7 @@ export const LEVELS = [
     targetMotes: 52,
     ability: 'nova',
     bossId: 'warden',
-    secrets: 1,
+    secrets: 2, // مخبأ ظاهر + مخبأ الغرفة السرية تحت الأرضية
     hint: 'Glowblooms restore your Ember — stand in their light',
     ops: [
       F(0, 132, 18),
@@ -371,6 +379,9 @@ export const LEVELS = [
       BOX(118, 4, 14, 2),
       { o: 'boss', x: 128, y: 17 },
       { o: 'orb', x: 120, y: 15 },
+
+      // --- secret room: fake-floor vault under the canopy ascent
+      { o: 'secretRoom', x: 30, floorTop: 18, w: 8 },
     ],
   },
 
@@ -387,7 +398,7 @@ export const LEVELS = [
     parMs: 108000,
     targetMotes: 56,
     ability: 'dash',
-    secrets: 1,
+    secrets: 2, // مخبأ ظاهر + مخبأ الغرفة السرية تحت الأرضية
     hint: 'Gloom Stalkers shrug off bolts — pierce them with the Void Dash',
     ops: [
       F(0, 138, 18),
@@ -460,6 +471,9 @@ export const LEVELS = [
       { o: 'heal', x: 132, y: 17 },
       { o: 'orb', x: 34, y: 15 },
       { o: 'portal', x: 134, y: 17 },
+
+      // --- secret room: fake-floor vault under the dark gallery
+      { o: 'secretRoom', x: 77, floorTop: 18, w: 8 },
     ],
   },
 
@@ -477,7 +491,7 @@ export const LEVELS = [
     targetMotes: 60,
     ability: 'wings',
     bossId: 'bellwright',
-    secrets: 1,
+    secrets: 2, // مخبأ ظاهر + مخبأ الغرفة السرية تحت الأرضية
     hint: 'Find the Double Jump relic to reach higher paths',
     ops: [
       F(0, 144, 22),
@@ -549,6 +563,9 @@ export const LEVELS = [
       BOX(132, 5, 12, 2),
       { o: 'boss', x: 140, y: 21 },
       { o: 'orb', x: 52, y: 12 },
+
+      // --- secret room: fake-floor vault under the switchback ascent
+      { o: 'secretRoom', x: 30, floorTop: 22, w: 8 },
     ],
     objects: {
       saws: [
@@ -583,7 +600,7 @@ export const LEVELS = [
     targetMotes: 64,
     ability: 'glide',
     bossId: 'aurel',
-    secrets: 1,
+    secrets: 2, // مخبأ ظاهر + مخبأ الغرفة السرية تحت الأرضية
     hint: 'Master every power before facing the Unlit Crown',
     ops: [
       F(0, 150, 22),
@@ -669,6 +686,9 @@ export const LEVELS = [
       { o: 'orb', x: 137, y: 19 },
       { o: 'boss', x: 145, y: 21 },
       { o: 'heal', x: 135, y: 21 },
+
+      // --- secret room: fake-floor vault under the dark hall
+      { o: 'secretRoom', x: 45, floorTop: 22, w: 8 },
     ],
     objects: {
       saws: [
@@ -688,7 +708,7 @@ export const LEVELS = [
 
 /* ==================================================== region expansion */
 /*
- * The five hand-authored stages above stay first and untouched. The twelve
+ * The five hand-authored stages above stay first. The twelve
  * expansion regions (world/regions.js) append 48 generated stages after
  * them (indices 5..52), so LEVELS remains the single list menu/play/save
  * read. Region biomes, tile palettes and Arabic stage names are registered

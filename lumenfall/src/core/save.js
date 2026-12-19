@@ -60,12 +60,27 @@ export const ACHIEVEMENTS = [
 ];
 export const ACHIEVEMENT_BY_ID = Object.fromEntries(ACHIEVEMENTS.map((a) => [a.id, a]));
 
+/**
+ * حدود إعدادات إمكانية الوصول — مصدر واحد للحقيقة للقوائم واللعب:
+ * - shake: مضاعف اهتزاز الشاشة 0 (إيقاف كامل) .. 1، خطوة مقترحة 0.1.
+ * - textScale: مضاعف حجم النص 0.85 .. 1.4 (يوائم clamp في ui.js)، خطوة 0.1.
+ * - highContrast: boolean فقط.
+ * المفاتيح الجديدة تُضاف عبر mergeDefaults، فالحفظ القديم يرحَّل دون كسر:
+ * أي مفتاح غائب يأخذ الافتراضي، وأي قيمة تالفة تُنقّى في sanitizeProfile.
+ */
+export const ACCESSIBILITY_LIMITS = Object.freeze({
+  shake: Object.freeze({ min: 0, max: 1, step: 0.1, fallback: 0.8 }),
+  textScale: Object.freeze({ min: 0.85, max: 1.4, step: 0.1, fallback: 1 }),
+});
+
 export const DEFAULT_SETTINGS = {
   music: 0.7,
   sfx: 0.85,
   ambient: 0.6,
   master: 0.9,
-  shake: 0.8,
+  shake: 0.8,           // اهتزاز الشاشة 0..1 (0 = إيقاف)
+  textScale: 1,         // حجم النص 0.85..1.4
+  highContrast: false,  // تباين عالٍ للنصوص والواجهة
   flashes: true,
   damageNumbers: true,
   fullscreen: false,
@@ -165,6 +180,61 @@ const clampNum = (v, lo, hi, fallback) => {
   const n = Number(v);
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
 };
+
+/** أسماء بديلة محتملة من حفظ/استيراد قديم -> المفتاح القانوني. */
+const ACCESSIBILITY_ALIASES = {
+  screenShake: 'shake',
+  textSize: 'textScale',
+  uiTextScale: 'textScale',
+  highContrastMode: 'highContrast',
+  contrast: 'highContrast',
+};
+
+/**
+ * تنقية قيمة إعداد وصول واحدة. ترجع undefined لقيمة غير قابلة للفهم
+ * (فيحتفظ المستدعي بالقيمة الحالية/الافتراضية بدل تصفير تفضيل اللاعب).
+ * الأرقام تُحصر في حدودها وتُقرَّب لخطوات 0.05 حتى لا تتراكم كسور عائمة.
+ */
+export function normalizeAccessibilitySetting(key, value) {
+  if (key === 'highContrast') {
+    if (value === true || value === 1 || value === 'true') return true;
+    if (value === false || value === 0 || value === 'false') return false;
+    return undefined;
+  }
+  const lim = ACCESSIBILITY_LIMITS[key];
+  if (!lim) return undefined;
+  if (typeof value === 'boolean' || value == null || value === '') return undefined;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return undefined;
+  const snapped = Math.round(Math.min(lim.max, Math.max(lim.min, n)) * 20) / 20;
+  return Math.min(lim.max, Math.max(lim.min, snapped));
+}
+
+/**
+ * ترحيل + تنقية إعدادات الوصول داخل كائن settings (يُعدَّل في مكانه):
+ * - مفتاح غائب/تالف -> الافتراضي (حفظ قديم لا يعرف textScale/highContrast).
+ * - اسم بديل قديم يُنقل للقانوني فقط إن كان القانوني غائبًا أو تالفًا،
+ *   ثم يُحذف البديل حتى لا يبقى مصدرا حقيقة متنازعين.
+ * - قيمة صالحة خارج المدى تُحصر لا تُرفض (shake=2 -> 1، textScale=9 -> 1.4).
+ */
+export function sanitizeAccessibilitySettings(settings) {
+  if (!isObj(settings)) return settings;
+  for (const [alias, key] of Object.entries(ACCESSIBILITY_ALIASES)) {
+    if (!(alias in settings)) continue;
+    if (normalizeAccessibilitySetting(key, settings[key]) === undefined) {
+      const migrated = normalizeAccessibilitySetting(key, settings[alias]);
+      if (migrated !== undefined) settings[key] = migrated;
+    }
+    delete settings[alias];
+  }
+  settings.shake = normalizeAccessibilitySetting('shake', settings.shake)
+    ?? ACCESSIBILITY_LIMITS.shake.fallback;
+  settings.textScale = normalizeAccessibilitySetting('textScale', settings.textScale)
+    ?? ACCESSIBILITY_LIMITS.textScale.fallback;
+  settings.highContrast = normalizeAccessibilitySetting('highContrast', settings.highContrast) ?? false;
+  return settings;
+}
+
 const cleanIdList = (v, valid = null) => {
   if (!Array.isArray(v)) return [];
   const out = [];
@@ -295,9 +365,11 @@ export function sanitizeProfile(data) {
       p.inventory.items[id] = Math.min(9999, (p.inventory.items[id] || 0) + n);
     }
   }
-  if (data.settings) {
-    data.settings.difficulty = Math.round(clampNum(data.settings.difficulty, 0, 3, 1));
-  }
+  // إعدادات الوصول: ترحيل آمن لحفظ قديم (مفاتيح غائبة/أسماء بديلة/قيم تالفة)
+  // دون المساس بأي تقدم أو إعداد آخر.
+  data.settings = sanitizeAccessibilitySettings(
+    isObj(data.settings) ? data.settings : { ...DEFAULT_SETTINGS });
+  data.settings.difficulty = Math.round(clampNum(data.settings.difficulty, 0, 3, 1));
   return data;
 }
 
@@ -319,6 +391,9 @@ export function validateProfile(input) {
   if (raw.progress != null && !isObj(raw.progress)) errors.push('bad-progress');
   if (raw.settings != null && !isObj(raw.settings)) errors.push('bad-settings');
   if (errors.length) return { ok: false, errors };
+  // قبل الدمج: نقل أسماء الوصول البديلة للقانونية، وإلا ملأ الدمج الافتراضي
+  // فوقها وضاعت قيمة اللاعب القديمة.
+  if (isObj(raw.settings)) sanitizeAccessibilitySettings(raw.settings);
   const profile = sanitizeProfile(mergeDefaults(makeDefaultProfile(), raw));
   return { ok: true, errors: [], profile, fromVersion: raw.version ?? null };
 }
@@ -372,6 +447,7 @@ export class SaveManager {
     try {
       const parsed = JSON.parse(raw);
       const version = parsed && parsed.version;
+      if (parsed && isObj(parsed.settings)) sanitizeAccessibilitySettings(parsed.settings);
       this.data = sanitizeProfile(mergeDefaults(makeDefaultProfile(), parsed));
       this.migrated = version !== SAVE_VERSION;
     } catch {
@@ -423,15 +499,24 @@ export class SaveManager {
   get progress() { return this.data.progress; }
 
   setSetting(key, value) {
-    if (key in this.data.settings) {
-      this.data.settings[key] = value;
+    // أسماء الوصول البديلة تُكتب في مفتاحها القانوني الواحد.
+    const canonical = ACCESSIBILITY_ALIASES[key] || key;
+    if (canonical in this.data.settings) {
+      let next = value;
+      if (canonical === 'shake' || canonical === 'textScale' || canonical === 'highContrast') {
+        next = normalizeAccessibilitySetting(canonical, value);
+        // قيمة غير مفهومة لا تمسح تفضيل اللاعب الحالي ولا تُحفظ.
+        if (next === undefined) return this.data.settings[canonical];
+      }
+      this.data.settings[canonical] = next;
       this.queueSave();
       this._emit();
     }
-    return this.data.settings[key];
+    return this.data.settings[canonical];
   }
   getSetting(key, fallback = undefined) {
-    return key in this.data.settings ? this.data.settings[key] : fallback;
+    const canonical = ACCESSIBILITY_ALIASES[key] || key;
+    return canonical in this.data.settings ? this.data.settings[canonical] : fallback;
   }
 
   /* ------------------------------------------------------------- abilities */

@@ -35,6 +35,14 @@ import { CONSUMABLES, CONSUMABLE_BY_SLOT, applyConsumable } from '../core/items.
 import * as Art from '../render/art.js';
 import { UI, text, panel, bar, roundRect, keycap, title } from '../ui/ui.js';
 import { t, isArabic, STAGE_AR, ABILITY_AR } from '../core/i18n.js';
+import {
+  npcsForStage, normalizeNpcState, startDialogue, advanceDialogue,
+  recordQuestProgress, questPhase, NPC_STRINGS_AR,
+} from '../core/npcs.js';
+import {
+  normalizeEventState, rollDynamicEvent, tickDynamicEvents,
+  completeDynamicEvent, EVENT_CHECK_INTERVAL_SEC,
+} from '../core/events.js';
 
 const VW = 640;
 const VH = 360;
@@ -162,6 +170,13 @@ export class PlayScene {
     this._fastTravelSel = 0;      // pause-menu fast-travel cursor
 
     this._fade = 0;
+    this.npcs = [];            // شخصيات حوارية في المرحلة الحالية
+    this.dialogue = null;      // {session,node,sel} أثناء الحوار
+    this.npcState = null;
+    this.eventState = null;
+    this.eventClock = 0;       // عدّاد جلسة رتيب للأحداث الديناميكية
+    this._eventCheckT = 0;
+    this.eventFx = null;       // آثار الحدث النشط في العالم
   }
 
   // Always read the current profile object; SaveManager.load() replaces it.
@@ -184,6 +199,9 @@ export class PlayScene {
     this.cam.zoom = 1;
     this.cam.targetZoom = 1;
     this.cam.shakeMax = 14 * (this.settings.shake ?? 0.8);
+    UI.textScale = this.settings.textScale ?? 1;
+    UI.highContrast = !!this.settings.highContrast;
+    this.particles.density = (this.settings.bloomQuality ?? 2) === 0 ? 0.5 : 1;
     this.cam.flashScreen = (color, strength, decay) => {
       if (this.settings.flashes === false || this.settings.reducedFlashes) return;
       Camera.prototype.flashScreen.call(this.cam, color, strength, decay);
@@ -326,6 +344,7 @@ export class PlayScene {
     // Entering a stage discovers it and attunes its fast-travel point.
     if (typeof this.save.discoverArea === 'function') this.save.discoverArea(def.id);
     if (typeof this.save.unlockFastTravel === 'function') this.save.unlockFastTravel(def.id);
+    this._buildNpcsAndEvents(def, parsed);
   }
 
   /**
@@ -526,6 +545,7 @@ export class PlayScene {
 
   _complete() {
     if (this.state === 'victory') return;
+    this._questProgress({ type: 'clearStage', amount: 1 });
     this._wasCleared = this.save.progress.clearedStages.includes(this.def.id);
     this.state = 'victory';
     this.stateT = 0;
@@ -662,7 +682,11 @@ export class PlayScene {
       this.audio.playSfx('shield', { vol: 0.7 });
       return false;
     }
-    return this.player.hurt(dmg, dir, this);
+    const hurt = this.player.hurt(dmg, dir, this);
+    if (hurt && this.eventFx?.kind === 'challenge' && this.eventFx.challengeType === 'noDamage') {
+      this._finishEvent('failed');
+    }
+    return hurt;
   }
 
   damageEnemy(e, dmg, opts = {}) {
@@ -758,6 +782,12 @@ export class PlayScene {
 
   /** Kill rewards: bestiary record, motes, xp — scaled by difficulty/abilities. */
   _onEnemyKilledRewards(e, src) {
+    this._questProgress({ type: 'slay', amount: 1 });
+    this._eventProgress('slay', 1);
+    if (this.eventFx?.kind === 'ambush' && e._eventId === this.eventFx.id) {
+      this.eventFx.remaining--;
+      if (this.eventFx.remaining <= 0) this._finishEvent('success');
+    }
     const stats = this.player.abilityStats || {};
     const diffReward = this.difficulty?.reward || 1;
     const sigilMul = this._equipped().trinket === 'ashen_sigil' ? 1.2 : 1;
@@ -942,6 +972,7 @@ export class PlayScene {
     this.cam.shakeMax = 14 * (this.settings.shake ?? 0.8);
 
     if (this.state === 'paused') { this._updatePause(rawDt); return; }
+    if (this.dialogue) { this._updateDialogue(rawDt); return; }
     if (this.state === 'intro') { this._updateIntro(rawDt); return; }
     if (this.state === 'bossIntro') { this._updateBossIntro(rawDt); return; }
     if (this.state === 'victory') { this._updateVictory(rawDt); return; }
@@ -961,6 +992,7 @@ export class PlayScene {
     }
     if (this.banner) { this.banner.t += rawDt; if (this.banner.t > this.banner.dur) this.banner = null; }
     if (this._wardCd > 0) this._wardCd -= rawDt;
+    this._updateDynamicEvents(rawDt);
     if (this.slowFxT > 0) this.slowFxT -= rawDt;
     for (let i = this.fxLines.length - 1; i >= 0; i--) {
       this.fxLines[i].t += rawDt;
@@ -981,6 +1013,7 @@ export class PlayScene {
     for (let slot = 1; slot <= 4; slot++) {
       if (this.input.justPressed(`ITEM${slot}`)) this.useConsumable(slot);
     }
+    if (this.input.justPressed('INTERACT') && this._tryTalk()) return;
 
     // ---- objects
     this._moveObjects(dt);
@@ -1381,6 +1414,8 @@ export class PlayScene {
       if (dx * dx + dy * dy < 17 * 17) {
         m.taken = true;
         this.stageMotes++;
+        this._questProgress({ type: 'collect', target: 'mote', amount: 1 });
+        this._eventProgress('collect', 1);
         this.player.addEmber(0.02);
         this.audio.playSfx('mote', { vol: 0.4, pitch: 1 + (this.stageMotes % 5) * 0.05, throttle: 18 });
         this.particles.emit('motes', m.x, m.y, { count: 6 });
@@ -1431,6 +1466,7 @@ export class PlayScene {
       if (Math.hypot(c.x - p.x, c.y - p.y) < 20) {
         c.opened = true;
         this.stageSecrets++;
+        this._questProgress({ type: 'secrets', amount: 1 });
         this.player.addEmber(0.5);
         this.audio.playSfx('secret', { vol: 0.85 });
         this.cam.flashScreen('#ffd79a', 0.22, 2.4);
@@ -1505,6 +1541,276 @@ export class PlayScene {
         this._complete();
       }
     }
+  }
+
+  /* ================================================= NPCs + أحداث ديناميكية */
+  _buildNpcsAndEvents(def, parsed) {
+    this.npcState = normalizeNpcState(this.save.progress.npcState);
+    this.eventState = normalizeEventState(this.save.progress.eventState);
+    this.dialogue = null;
+    this.eventFx = null;
+    this._eventCheckT = 0;
+    // شخصيات المرحلة قرب نقطة البداية/حفظ، على الأرض عند مستوى الظهور.
+    const spawn = parsed.spawns.player;
+    this.npcs = npcsForStage(def.id).map((npcDef) => {
+      const anchor = npcDef.spawnHint?.anchor === 'checkpoint' && parsed.checkpointSpawns[0]
+        ? parsed.checkpointSpawns[0] : spawn;
+      return {
+        def: npcDef,
+        x: anchor.x + (npcDef.spawnHint?.offsetTiles || 4) * TILE,
+        y: anchor.y,
+      };
+    });
+  }
+
+  _persistNpcEvent() {
+    this.save.progress.npcState = this.npcState;
+    this.save.progress.eventState = this.eventState;
+    if (typeof this.save.save === 'function') this.save.save();
+  }
+
+  _grantReward(reward) {
+    if (!reward) return;
+    if (reward.motes) { this.save.addMotes(reward.motes); this.stageMotes += reward.motes; }
+    if (reward.xp && typeof this.save.addXp === 'function') this.save.addXp(reward.xp);
+    for (const [id, n] of Object.entries(reward.items || {})) {
+      if (typeof this.save.addItem === 'function') this.save.addItem(id, n);
+    }
+  }
+
+  _applyNpcEffects(effects, notificationAr) {
+    for (const fx of effects || []) {
+      if (fx.type === 'grantReward') this._grantReward(fx.reward);
+    }
+    if (notificationAr) this.banner = { text: notificationAr, t: 0, dur: 2.6 };
+  }
+
+  _questProgress(event) {
+    if (!this.npcState) return;
+    const r = recordQuestProgress(this.npcState, {
+      ...event, stageId: this.def?.id, regionId: this.def?.regionId || this.def?.biome,
+    });
+    this.npcState = r.state;
+    if (r.updated.length) this._persistNpcEvent();
+    for (const fx of r.effects) {
+      if (fx.type === 'questReady') {
+        this.banner = { text: `${NPC_STRINGS_AR.questReady}: ${fx.titleAr}`, t: 0, dur: 2.6 };
+        this.audio.playSfx('achievement', { vol: 0.6 });
+      }
+    }
+  }
+
+  _nearNpc() {
+    if (!this.player) return null;
+    return (this.npcs || []).find((n) => Math.hypot(n.x - this.player.x, n.y - this.player.y) < 42) || null;
+  }
+
+  _updateDialogue(rawDt) {
+    void rawDt;
+    const d = this.dialogue;
+    const choices = d.node?.choices || [];
+    if (this.input.justPressed('UP')) d.sel = (d.sel - 1 + choices.length) % Math.max(1, choices.length);
+    if (this.input.justPressed('DOWN')) d.sel = (d.sel + 1) % Math.max(1, choices.length);
+    if (this.input.justPressed('PAUSE') || this.input.justPressed('CANCEL')) { this.dialogue = null; return; }
+    if (this.input.justPressed('CONFIRM') || this.input.justPressed('INTERACT') || this.input.justPressed('ATTACK')) {
+      const choice = choices[d.sel];
+      if (!choice) { this.dialogue = null; return; }
+      const r = advanceDialogue(this.npcState, d.session, choice.id);
+      this.npcState = r.state;
+      this._applyNpcEffects(r.effects, r.notificationAr);
+      this._persistNpcEvent();
+      this.audio.playSfx('ui_click', { vol: 0.4 });
+      if (!r.node || r.session?.done) this.dialogue = null;
+      else this.dialogue = { session: r.session, node: r.node, sel: 0 };
+    }
+  }
+
+  _tryTalk() {
+    const npc = this._nearNpc();
+    if (!npc || this.dialogue) return false;
+    const r = startDialogue(this.npcState, npc.def.id);
+    if (!r.ok) return false;
+    this.npcState = r.state;
+    this.dialogue = { session: r.session, node: r.node, sel: 0 };
+    this._persistNpcEvent();
+    this.audio.playSfx('ui_click', { vol: 0.5 });
+    return true;
+  }
+
+  _drawNpcs(ctx) {
+    for (const n of this.npcs || []) {
+      if (!this.cam.isVisible(n.x - 24, n.y - 56, 48, 64, 40)) continue;
+      const bob = Math.sin(this.t * 2 + n.x) * 1.5;
+      ctx.save();
+      // هيئة بسيطة مضيئة بلون الشخصية + فانوس، دون أصول خارجية.
+      ctx.fillStyle = 'rgba(5,6,12,0.55)';
+      ctx.beginPath(); ctx.ellipse(n.x, n.y + 14, 11, 3.5, 0, 0, TAU); ctx.fill();
+      ctx.fillStyle = n.def.color;
+      ctx.beginPath(); ctx.arc(n.x, n.y - 18 + bob, 7, 0, TAU); ctx.fill();
+      ctx.fillRect(n.x - 6, n.y - 12 + bob, 12, 24);
+      ctx.fillStyle = '#ffe9a8';
+      ctx.beginPath(); ctx.arc(n.x + 11, n.y - 6 + bob, 3.2, 0, TAU); ctx.fill();
+      ctx.restore();
+      const phase = questPhase(this.npcState, n.def.questId);
+      if (phase === 'available' || phase === 'ready') {
+        text(ctx, phase === 'ready' ? '؟' : '!', n.x, n.y - 36 + bob, {
+          size: 14, align: 'center', color: '#ffe9a8', weight: 800, glow: 8,
+        });
+      }
+      text(ctx, n.def.nameAr, n.x, n.y + 24, { size: 8.5, align: 'center', color: UI.text, weight: 700, shadow: 3 });
+    }
+    // كنز الحدث المؤقت
+    if (this.eventFx?.kind === 'treasure' && !this.eventFx.taken) {
+      const tr = this.eventFx;
+      const pulse = 1 + Math.sin(this.t * 6) * 0.15;
+      ctx.save();
+      ctx.fillStyle = '#ffd79a';
+      ctx.beginPath(); ctx.arc(tr.x, tr.y - 8, 8 * pulse, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#fff6dd';
+      ctx.beginPath(); ctx.arc(tr.x, tr.y - 8, 4 * pulse, 0, TAU); ctx.fill();
+      ctx.restore();
+      text(ctx, 'كنز!', tr.x, tr.y - 26, { size: 10, align: 'center', color: '#ffe9a8', weight: 800, glow: 8 });
+    }
+  }
+
+  _drawDialogue(ctx) {
+    const d = this.dialogue;
+    if (!d?.node) return;
+    ctx.save();
+    ctx.fillStyle = 'rgba(3,4,9,0.45)';
+    ctx.fillRect(0, 0, VW, VH);
+    const w = 520, h = 118, x = (VW - w) / 2, y = VH - h - 18;
+    panel(ctx, x, y, w, h, { r: 10, fill: 'rgba(8,10,20,0.94)', border: 'rgba(255,179,71,0.4)' });
+    // RTL: الاسم والنص محاذاة لليمين، الخيارات أسفل.
+    text(ctx, `${d.node.nameAr} — ${d.node.titleAr}`, x + w - 16, y + 16, {
+      size: 12, align: 'right', color: UI.ember, weight: 800,
+    });
+    text(ctx, d.node.textAr, x + w - 16, y + 40, { size: 12.5, align: 'right', color: UI.text, weight: 600 });
+    const choices = d.node.choices || [];
+    choices.forEach((c, i) => {
+      const cy = y + 64 + i * 17;
+      const sel = i === d.sel;
+      if (sel) panel(ctx, x + 14, cy - 8, w - 28, 16, { r: 5, fill: 'rgba(255,179,71,0.16)', border: 'rgba(255,179,71,0.45)' });
+      text(ctx, `${sel ? '◀ ' : ''}${c.textAr}`, x + w - 24, cy, {
+        size: 11.5, align: 'right', color: sel ? '#fff6dd' : UI.dim, weight: sel ? 800 : 600,
+      });
+    });
+    text(ctx, '↑↓ اختيار · E تأكيد', x + 16, y + h - 10, { size: 8, align: 'left', color: UI.faint });
+    ctx.restore();
+  }
+
+  _updateDynamicEvents(dt) {
+    if (this.state !== 'play' || !this.player || this.player.dead) return;
+    this.eventClock += dt;
+    // كنز مؤقت: الالتقاط بالقرب
+    if (this.eventFx?.kind === 'treasure' && !this.eventFx.taken
+        && Math.hypot(this.eventFx.x - this.player.x, this.eventFx.y - this.player.y) < 26) {
+      this.eventFx.taken = true;
+      this.particles.emit('motes', this.eventFx.x, this.eventFx.y - 8, { count: 26 });
+      this.audio.playSfx('secret', { vol: 0.85 });
+      this._finishEvent('success');
+      return;
+    }
+    // طقس: رياح تدفع اللاعب بلطف
+    if (this.eventFx?.kind === 'weather' && this.eventFx.modifiers.windForce) {
+      this.player.vx += this.eventFx.modifiers.windForce * dt * 0.6;
+    }
+    // تحدي الصمود: بلوغ نهاية المهلة دون إصابة = نجاح
+    if (this.eventFx?.kind === 'challenge' && this.eventFx.challengeType === 'noDamage'
+        && this.eventClock >= (this.eventFx.surviveUntil || Infinity) - 0.05) {
+      this._finishEvent('success');
+      return;
+    }
+    // انتهاء المهلة
+    const tick = tickDynamicEvents(this.eventState, this.eventClock);
+    if (tick.expired.length) {
+      this.eventState = tick.state;
+      this.eventFx = null;
+      if (tick.notificationAr) this.banner = { text: tick.notificationAr, t: 0, dur: 2.2 };
+      this._persistNpcEvent();
+      return;
+    }
+    if (this.eventState.active || this.boss) return;
+    this._eventCheckT += dt;
+    if (this._eventCheckT < EVENT_CHECK_INTERVAL_SEC) return;
+    this._eventCheckT = 0;
+    const r = rollDynamicEvent(this.eventState, {
+      stageId: this.def.id, regionId: this.def.regionId || this.def.biome,
+      stageIndex: this.def.index, stageElapsedSec: this.stageTime,
+      playerHpFrac: this.player.maxHp ? this.player.hp / this.player.maxHp : 1,
+      difficulty: this.settings.difficulty ?? 1,
+      ngPlus: this.save.progress.ngPlus || 0,
+    }, Math.random, this.eventClock);
+    this.eventState = r.state;
+    if (r.event) this._startEventFx(r.event);
+  }
+
+  _startEventFx(event) {
+    this.banner = { text: event.notificationAr, t: 0, dur: 3, big: event.kind === 'ambush' };
+    this.audio.playSfx(event.kind === 'ambush' ? 'boss_roar' : 'secret', { vol: 0.7 });
+    this._persistNpcEvent();
+    if (event.kind === 'ambush') {
+      const region = BESTIARY_REGION[this.def.regionId || this.def.biome] || 'forest';
+      let spawned = 0;
+      for (let i = 0; i < event.params.enemyCount; i++) {
+        const side = i % 2 === 0 ? -1 : 1;
+        const x = clamp(this.player.x + side * (120 + i * 34), 60, this.map.pxW - 60);
+        const e = spawnSpeciesForRegion(region, x, this.player.y - 6, {
+          classId: 'normal', hpScale: this.difficulty?.enemyHp || 1,
+          seed: Math.floor(this.eventClock * 1000) + i * 131,
+          patrol: { left: Math.max(40, x - 160), right: Math.min(this.map.pxW - 40, x + 160) },
+        });
+        if (!e) continue;
+        this._tuneEnemy(e);
+        e._eventId = event.id;
+        e.aggro = 1;
+        this.enemies.push(e);
+        this.particles.emit('shadow', e.x, e.y, { count: 10 });
+        spawned++;
+      }
+      this.eventFx = { kind: 'ambush', id: event.id, remaining: spawned };
+      if (!spawned) this._finishEvent('failed');
+    } else if (event.kind === 'treasure') {
+      const dir = this.player.facing || 1;
+      this.eventFx = {
+        kind: 'treasure', id: event.id, taken: false,
+        x: clamp(this.player.x + dir * (event.params.offsetTiles || 12) * TILE, 60, this.map.pxW - 60),
+        y: this.player.y,
+      };
+    } else if (event.kind === 'weather') {
+      this.eventFx = { kind: 'weather', id: event.id, modifiers: event.params.modifiers || {} };
+      this.particles.emit('ash', this.player.x, this.player.y - 40, { count: 30 });
+    } else if (event.kind === 'challenge') {
+      this.eventFx = {
+        kind: 'challenge', id: event.id,
+        challengeType: event.params.challengeType, goal: event.params.goal, progress: 0,
+      };
+      if (event.params.challengeType === 'noDamage') {
+        // الصمود حتى انتهاء المهلة = نجاح (يُحسم في tick عبر _finishEvent قبل الانتهاء)
+        this.eventFx.surviveUntil = event.expiresAtSec;
+      }
+    }
+  }
+
+  _eventProgress(type, amount) {
+    const fx = this.eventFx;
+    if (!fx || fx.kind !== 'challenge') return;
+    if (fx.challengeType === type) {
+      fx.progress += amount;
+      if (fx.progress >= fx.goal) this._finishEvent('success');
+    }
+  }
+
+  _finishEvent(outcome) {
+    const active = this.eventState?.active;
+    if (!active) { this.eventFx = null; return; }
+    const r = completeDynamicEvent(this.eventState, outcome, this.eventClock, active.id);
+    this.eventState = r.state;
+    this.eventFx = null;
+    for (const fx of r.effects) if (fx.type === 'grantReward') this._grantReward(fx.reward);
+    if (r.notificationAr) this.banner = { text: r.notificationAr, t: 0, dur: 2.6 };
+    if (outcome === 'success') this.audio.playSfx('achievement', { vol: 0.65 });
+    this._persistNpcEvent();
   }
 
   _updateBossTrigger() {
@@ -1748,6 +2054,7 @@ export class PlayScene {
     if (this.boss) this._drawBoss(ctx);
     this.shots.draw(ctx, cam, this.t);
     this._drawFx(ctx);
+    this._drawNpcs(ctx);
     Art.drawCindra(ctx, this.player, this.t);
     this.particles.draw(ctx, cam);
     for (const d of this.damageNumbers) {
@@ -1780,6 +2087,7 @@ export class PlayScene {
     if (this.state === 'paused') this._drawPause(ctx);
     if (this.state === 'dead') this._drawDead(ctx);
     if (this.state === 'victory') this._drawVictory(ctx);
+    if (this.dialogue) this._drawDialogue(ctx);
 
     if (this.settings.scanlines) {
       ctx.save();
@@ -2140,6 +2448,26 @@ export class PlayScene {
       for (let i = 0; i < 3; i++) Art.drawPhasePip(ctx, x + w + 10 + i * 9, y + 8, 3, i < b.phase);
     }
 
+    // --- حدث ديناميكي نشط + مهمة جانبية نشطة
+    if (this.eventState?.active) {
+      const ev = this.eventState.active;
+      const remain = Math.max(0, Math.ceil(ev.expiresAtSec - this.eventClock));
+      const label = ev.kind === 'challenge' && this.eventFx
+        ? `${ev.notificationAr} · ${this.eventFx.progress}/${this.eventFx.goal} · ${remain}ث`
+        : `${ev.notificationAr} · ${remain}ث`;
+      panel(ctx, VW / 2 - 170, 52, 340, 20, { r: 10, fill: 'rgba(5,6,12,0.6)', border: 'rgba(255,179,71,0.35)' });
+      text(ctx, label, VW / 2, 62, { size: 10, align: 'center', color: '#ffe9a8', weight: 700 });
+    }
+    const activeQuest = Object.entries(this.npcState?.quests || {})
+      .find(([, q]) => q.status === 'active');
+    if (activeQuest) {
+      const [qid, q] = activeQuest;
+      text(ctx, `مهمة جانبية: ${q.progress} تقدم`, VW - 20, 52, {
+        size: 9, align: 'right', color: UI.dim, weight: 700,
+      });
+      void qid;
+    }
+
     // --- hint
     if (this.hintT > 0 && this.def.hint && this.state === 'play') {
       const a = clamp01(this.hintT > 1.5 ? 1 : this.hintT / 1.5);
@@ -2279,6 +2607,9 @@ export class PlayScene {
       msg = this.tr('enterPortal');
     } else if (this.orb && !this.orb.taken && Math.hypot(this.orb.x - p.x, this.orb.y - p.y) < 40) {
       msg = this.tr('claimBoon');
+    } else {
+      const npc = this._nearNpc();
+      if (npc) msg = `${NPC_STRINGS_AR.talk}: ${npc.def.nameAr} (E)`;
     }
     if (!msg) return;
     // Portal and boon trigger on proximity, so the prompt is a label, not a
