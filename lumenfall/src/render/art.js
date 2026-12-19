@@ -14,6 +14,7 @@
  */
 
 import { TAU, clamp, lerp, rgba, mixHex, easeOutBack, easeInOutSine } from '../core/util.js';
+import { getSkin } from '../core/skins.js';
 
 /* ============================================================== primitives */
 
@@ -316,231 +317,938 @@ export function drawTile(ctx, ch, px, py, S, biome, variant, t) {
 /* =============================================================== actors */
 
 /**
- * Cindra, the Sparkbearer.
+ * Cindra, the Sparkbearer — إعادة تصميم بصرية كاملة.
+ *
+ * سيلويت مقروء من بعيد: قبعة مدببة + شعر هارب + وشاح + عباءة ممزقة الحواف
+ * + فانوس متأرجح، وكلها تتحرك بفيزياء خفيفة (Verlet strands) تستجيب
+ * للسرعة والقفز والسقوط والاندفاع، فلا تتجمد الشخصية في أي حالة.
+ *
+ * الأداء: حالة المحاكاة تُحفظ مرة واحدة لكل ممثل في WeakMap بمصفوفات
+ * Float32Array مسبقة التخصيص؛ لا تخصيصات (arrays/objects) داخل إطار الرسم.
+ * التوهجات من sprites مخزنة (glow)، والألوان الشفافة من ذاكرة withAlpha.
+ *
  * @param {CanvasRenderingContext2D} ctx
  * @param {object} p player-like object (see entities/player.js)
- * @param {number} t absolute time
+ * @param {number} t absolute time (seconds)
+ * @param {object|string} [skin] تعريف سكن من core/skins.js أو معرفه؛
+ *   غيابه = p.skin إن وُجد، وإلا السكن الافتراضي. الاستدعاءات القديمة
+ *   drawCindra(ctx, p, t) تعمل كما هي دون أي تغيير.
  */
-export function drawCindra(ctx, p, t) {
-  const C = ACTOR_PALETTE.cindra;
-  const st = p.state;
-  const f = p.facing >= 0 ? 1 : -1;
+
+/* ---- محاكاة خيوط العباءة/الشعر/الوشاح (Verlet، بلا تخصيص لكل إطار) ---- */
+const _cindraSims = new WeakMap();
+const _CAPE_STRANDS = 4, _CAPE_PTS = 6;   // عباءة: 4 خيوط × 6 نقاط
+const _HAIR_STRANDS = 2, _HAIR_PTS = 5;   // شعر: خيطان
+const _SCARF_PTS = 5;                     // ذيل الوشاح: خيط واحد
+
+function _makeCindraSim() {
+  const mk = (n) => new Float32Array(n * 2);
+  return {
+    cape: mk(_CAPE_STRANDS * _CAPE_PTS), capePrev: mk(_CAPE_STRANDS * _CAPE_PTS),
+    hair: mk(_HAIR_STRANDS * _HAIR_PTS), hairPrev: mk(_HAIR_STRANDS * _HAIR_PTS),
+    scarf: mk(_SCARF_PTS), scarfPrev: mk(_SCARF_PTS),
+    lastT: -1, facing: 1, px: 0, py: 0, ready: false,
+  };
+}
+
+/** وضع خيط في وضع الراحة المتدلي من مرساته (أول إطار/انتقال مفاجئ). */
+function _restStrand(pos, prev, base, pts, ax, ay, seg) {
+  for (let i = 0; i < pts; i++) {
+    const o = (base + i) * 2;
+    pos[o] = ax - i * seg * 0.32; pos[o + 1] = ay + i * seg * 0.95;
+    prev[o] = pos[o]; prev[o + 1] = pos[o + 1];
+  }
+}
+
+/**
+ * خطوة Verlet لخيط واحد: جاذبية + رياح (من سرعة اللاعب/الحالة) +
+ * اضطراب جيبي صغير، ثم قيد طول القطع من المرساة للخارج مرتين.
+ */
+function _stepStrand(pos, prev, base, pts, ax, ay, seg, dtF, grav, windX, windY, t, seed) {
+  const damp = Math.pow(0.86, dtF);
+  const acc = dtF * dtF;
+  for (let i = 1; i < pts; i++) {
+    const o = (base + i) * 2;
+    const x = pos[o], y = pos[o + 1];
+    const flutter = Math.sin(t * 7.3 + seed * 1.71 + i * 1.13) * 0.028 * i;
+    pos[o] = x + (x - prev[o]) * damp + (windX + flutter) * acc;
+    pos[o + 1] = y + (y - prev[o + 1]) * damp + (grav + windY) * acc;
+    prev[o] = x; prev[o + 1] = y;
+  }
+  const a0 = base * 2;
+  pos[a0] = ax; pos[a0 + 1] = ay; prev[a0] = ax; prev[a0 + 1] = ay;
+  for (let iter = 0; iter < 2; iter++) {
+    for (let i = 1; i < pts; i++) {
+      const o = (base + i) * 2, q = o - 2;
+      let dx = pos[o] - pos[q], dy = pos[o + 1] - pos[q + 1];
+      const d = Math.sqrt(dx * dx + dy * dy) || 0.0001;
+      const k = seg / d;
+      pos[o] = pos[q] + dx * k; pos[o + 1] = pos[q + 1] + dy * k;
+    }
+  }
+}
+
+/** رسم خيط كخط متدرج السمك (شعر/وشاح) دون تخصيص. */
+function _strokeStrand(ctx, pos, base, pts, w0, w1, color) {
+  ctx.strokeStyle = color;
+  ctx.lineCap = 'round';
+  for (let i = 1; i < pts; i++) {
+    const o = (base + i) * 2, q = o - 2;
+    ctx.lineWidth = lerp(w0, w1, (i - 1) / (pts - 1));
+    ctx.beginPath();
+    ctx.moveTo(pos[q], pos[q + 1]);
+    ctx.lineTo(pos[o], pos[o + 1]);
+    ctx.stroke();
+  }
+}
+
+export function drawCindra(ctx, p, t, skin) {
+  const skinDef = (skin && typeof skin === 'object' && skin.palette) ? skin
+    : (typeof skin === 'string' ? getSkin(skin)
+      : (p.skin && typeof p.skin === 'object' && p.skin.palette) ? p.skin
+        : (typeof p.skin === 'string' ? getSkin(p.skin) : getSkin(null)));
+  const C = skinDef.palette;
+  const st = p.state || 'idle';
+  const stT = p.stateTime || 0;
+  const f = (p.facing ?? 1) >= 0 ? 1 : -1;
+  const vx = p.vx || 0, vy = p.vy || 0;
+  const fwdSpeed = vx * f;                       // سرعة للأمام في الفضاء المحلي
   const air = st === 'jump' || st === 'fall' || st === 'glide' || st === 'djump';
-  const runPh = p.animPhase * TAU;
+  // انزلاق الجدار يُشتق من الفيزياء (لا حالة منفصلة في player.js):
+  const wallSide = (p.wallDir || 0) * f;         // +1 الجدار أمامها محليًا
+  const sliding = st === 'slide' || (wallSide !== 0 && vy > 24 && !p.onGround
+    && st !== 'dash' && st !== 'dead' && st !== 'hurt');
+  const groundSlide = st === 'slide';
+  const runPh = (p.animPhase || 0) * TAU;
   const ember = clamp(p.ember01 ?? 0.6, 0, 1);
   const umbra = (p.mode === 'umbra');
-
-  // Squash & stretch driven by state — a small thing that sells every action.
-  let sx = 1, sy = 1, ox = 0, oy = 0, rot = 0;
-  if (st === 'land') {
-    const k = clamp(p.stateTime / 0.16, 0, 1);
-    const e = easeOutBack(k, 2.2);
-    sx = lerp(1.24, 1, e); sy = lerp(0.74, 1, e);
-  } else if (st === 'jump' || st === 'djump') {
-    const k = clamp(p.stateTime / 0.22, 0, 1);
-    sx = lerp(1, 0.86, k * (1 - k) * 4 * 0.5 + 0.1);
-    sy = lerp(1, 1.16, 1 - Math.abs(k - 0.4) * 2);
-  } else if (st === 'fall') {
-    sx = 0.94; sy = 1.06;
-  } else if (st === 'dash') {
-    sx = 1.3; sy = 0.82;
-  } else if (st === 'hurt') {
-    rot = f * 0.22 * clamp(p.stateTime / 0.2, 0, 1) * (1 - p.stateTime);
-  } else if (st === 'dead') {
-    rot = f * 1.4; oy = 6;
-  } else if (st === 'nova') {
-    const k = clamp(p.stateTime / 0.5, 0, 1);
-    rot = -f * 0.18 * Math.sin(k * Math.PI);
-    sy = 1 + 0.08 * Math.sin(k * Math.PI);
-  }
-
-  ctx.save();
-  ctx.translate(p.x, p.y + oy);
-  ctx.rotate(rot);
-  ctx.scale(f * sx, sy);
-
-  // ---- lantern glow behind the body (the character's key light)
+  const flame = umbra ? '#a98aff' : C.flame;
+  const flameCore = umbra ? '#efe6ff' : C.flameCore;
+  const eyeCol = umbra ? '#c9a6ff' : C.eye;
   const flick = 0.86 + 0.14 * Math.sin(t * 13.1) + 0.06 * Math.sin(t * 27.7);
-  const glowR = lerp(16, 46, ember) * flick * (umbra ? 0.42 : 1);
-  glow(ctx, 5, 3, glowR, umbra ? '#7a5aff' : C.flame, 0.55 * (0.4 + ember * 0.6));
-  glow(ctx, 5, 3, glowR * 0.42, umbra ? '#c9a6ff' : '#fff3cf', 0.9);
 
-  // ---- cloak (behind body), sways with velocity and idle breathing
-  const bob = st === 'idle' ? Math.sin(t * 2.1) * 0.7 : 0;
-  const sway = clamp(-p.vx * 0.004, -0.5, 0.5);
-  const flutter = air ? 1 : 0;
-  const cpx = -9 + sway * 6 + Math.sin(t * 3.1) * 1.4;
-  const cpy = 8 + flutter * 4 + Math.sin(t * 2.4) * 1.2;
-  cloth(ctx, -5, -6 + bob, -7 + sway * 3, 11 + flutter * 3, cpx, cpy, C.cloakDark);
-  cloth(ctx, -4, -6 + bob, -5 + sway * 3, 10 + flutter * 3, cpx * 0.7, cpy * 0.8, C.cloak);
-
-  // ---- legs
-  const legY = 12;
-  const hipY = 5;
-  let l1 = 0, l2 = 0;
-  if (st === 'run') {
-    l1 = Math.sin(runPh) * 5.2;
-    l2 = Math.sin(runPh + Math.PI) * 5.2;
-  } else if (air) {
-    l1 = st === 'glide' ? -3 : 2.4;
-    l2 = st === 'glide' ? 3 : -2.2;
-  } else if (st === 'dash') l1 = 4, l2 = -3;
-  else if (st === 'land') l1 = 2.5, l2 = -2.5;
-  const kneeBend = st === 'run' ? 2.2 : 1.4;
-  limb(ctx, -1.6, hipY, -1.6 + l1 * 0.55, legY - 3 + bob, 3.4, C.cloakDark);
-  limb(ctx, -1.6 + l1 * 0.55, legY - 3 + bob, -2 + l1, legY + bob + kneeBend, 2.8, C.cloakDark);
-  limb(ctx, 1.8, hipY, 1.8 + l2 * 0.55, legY - 3 + bob, 3.4, C.cloak);
-  limb(ctx, 1.8 + l2 * 0.55, legY - 3 + bob, 2.4 + l2, legY + bob + kneeBend, 2.8, C.cloak);
-  // boots
-  ctx.fillStyle = C.trim;
-  ctx.fillRect(-3.4 + l1, legY + bob + kneeBend - 1.2, 4, 2.6);
-  ctx.fillRect(0.8 + l2, legY + bob + kneeBend - 1.2, 4, 2.6);
-
-  // ---- torso
-  ctx.save();
-  ctx.translate(0, -1 + bob);
-  const lean = st === 'run' ? -0.12 : air ? -0.05 : 0;
-  ctx.rotate(lean);
-  fillRR(ctx, -4.6, -8, 9.4, 14, 3.6, C.cloak);
-  fillRR(ctx, -4.6, -8, 9.4, 5, 3.2, C.cloakLight);
-  // trim sash
-  ctx.fillStyle = C.trim;
-  ctx.fillRect(-4.6, 2.4, 9.4, 1.5);
-  // chest ember sigil — brightens with the Ember meter
-  glow(ctx, 0.6, -1.5, 5 + ember * 4, umbra ? '#7a5aff' : C.flame, 0.35 + ember * 0.5);
-  ctx.fillStyle = withAlpha(umbra ? '#c9a6ff' : C.flame, 0.5 + ember * 0.5);
-  ctx.beginPath();
-  ctx.moveTo(0.6, -4.6);
-  ctx.lineTo(3.1, -1.5);
-  ctx.lineTo(0.6, 1.6);
-  ctx.lineTo(-1.9, -1.5);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-
-  // ---- arms + lantern
-  const armPh = st === 'run' ? Math.sin(runPh + Math.PI) * 4.2 : 0;
-  let frontArmX = 6, frontArmY = -1 + bob + armPh * 0.4;
-  let handX = 9.5, handY = 2 + bob + armPh * 0.5;
-  if (st === 'attack') {
-    const k = clamp(p.stateTime / 0.18, 0, 1);
-    const ext = easeOutBack(k, 1.4);
-    handX = lerp(9.5, 15.5, ext);
-    handY = lerp(2 + bob, -0.5 + bob, ext);
+  /* ---- وضعية الجسم: انضغاط/تمدد/ميل لكل حالة ---- */
+  let sx = 1, sy = 1, ox = 0, oy = 0, rot = 0, alpha = 1;
+  let bob = 0, lean = 0;
+  if (st === 'idle') { bob = Math.sin(t * 2.1) * 0.55; lean = Math.sin(t * 1.05) * 0.02; }
+  else if (st === 'run') { bob = -Math.abs(Math.sin(runPh)) * 1.15; lean = 0.15; }
+  else if (st === 'land') {
+    const e = easeOutBack(clamp(stT / 0.16, 0, 1), 2.2);
+    sx = lerp(1.26, 1, e); sy = lerp(0.72, 1, e); oy = lerp(2.6, 0, e); lean = 0.1;
+  } else if (st === 'jump' || st === 'djump') {
+    const k = clamp(stT / 0.24, 0, 1);
+    sx = 1 - 0.13 * Math.sin(k * Math.PI); sy = 1 + 0.15 * Math.sin(k * Math.PI);
+    lean = -0.07;
+  } else if (st === 'fall') { sx = 0.93; sy = 1.07; lean = 0.09; }
+  else if (st === 'glide') { sx = 1.04; sy = 0.96; lean = 0.22; bob = Math.sin(t * 3.2) * 0.5; }
+  else if (st === 'dash') { sx = 1.34; sy = 0.8; lean = 0.3; }
+  else if (st === 'attack') {
+    const k = clamp(stT / 0.2, 0, 1);
+    lean = 0.24 * Math.sin(k * Math.PI); ox = 1.6 * Math.sin(k * Math.PI);
   } else if (st === 'nova') {
-    const k = clamp(p.stateTime / 0.5, 0, 1);
-    handX = lerp(9.5, 5, Math.sin(k * Math.PI));
-    handY = lerp(2, -8, Math.sin(k * Math.PI));
-  } else if (st === 'dash') {
-    handX = -2; handY = 1;
+    const k = clamp(stT / 0.5, 0, 1);
+    lean = -0.2 * Math.sin(k * Math.PI); sy = 1 + 0.09 * Math.sin(k * Math.PI);
+  } else if (st === 'hurt') {
+    const k = clamp(stT / 0.32, 0, 1);
+    rot = -0.3 * Math.sin(k * Math.PI); ox = -2.2 * Math.sin(k * Math.PI);
+    sx = 0.92; sy = 1.05;
+  } else if (st === 'dead') {
+    const k = clamp(stT / 0.85, 0, 1);
+    const e = 1 - (1 - k) * (1 - k);
+    rot = -1.32 * e; oy = 5.2 * e; alpha = 1 - 0.3 * k;
   }
-  // back arm
-  limb(ctx, -2.6, -3 + bob, -7 - armPh * 0.5, 3 + bob + armPh * 0.6, 3.2, C.cloakDark);
-  // front arm
-  limb(ctx, frontArmX - 4, frontArmY, handX * 0.6, handY * 0.7, 3.4, C.cloak);
-  limb(ctx, handX * 0.6, handY * 0.7, handX, handY, 3, C.cloakLight);
+  if (sliding && !groundSlide) { lean = wallSide * 0.16; sx = 0.95; }
+  if (groundSlide) { sy = 0.78; sx = 1.18; oy = 3; lean = -0.34; rot = -0.16; }
 
-  // ---- head / hood
-  const headY = -12 + bob * 1.2;
+  /* ---- مراسي الخيوط + خطوة المحاكاة ---- */
+  const capeLen = skinDef.capeLen || 1;
+  const capeSeg = 3.9 * capeLen;
+  const hairSeg = skinDef.hairStyle === 'bob' ? 1.7
+    : skinDef.hairStyle === 'mane' ? 2.7 : 2.35;
+  let sim = _cindraSims.get(p);
+  if (!sim) { sim = _makeCindraSim(); _cindraSims.set(p, sim); }
+  const dtRaw = sim.lastT < 0 ? 0 : t - sim.lastT;
+  const teleported = Math.abs((p.x || 0) - sim.px) > 90 || Math.abs((p.y || 0) - sim.py) > 90;
+  if (sim.facing !== f && sim.ready) {
+    // انعكاس الاتجاه: مرآة الخيوط حتى تستمر العباءة في العالم لا تنقلب فجأة
+    for (const arr of [sim.cape, sim.capePrev, sim.hair, sim.hairPrev, sim.scarf, sim.scarfPrev]) {
+      for (let i = 0; i < arr.length; i += 2) arr[i] = -arr[i];
+    }
+  }
+  sim.facing = f; sim.px = p.x || 0; sim.py = p.y || 0;
+  // رياح نسبية: الجري/الاندفاع يدفعان القماش للخلف، السقوط يرفعه، القفز يضغطه
+  let windX = clamp(-fwdSpeed * 0.011, -2.6, 2.6);
+  let windY = vy > 0 ? -clamp(vy * 0.0038, 0, 2.1) : clamp(-vy * 0.0022, 0, 1.1);
+  if (st === 'dash') { windX = -4.2; windY = -0.4; }
+  else if (st === 'glide') { windX -= 1.1; windY = -1.7; }
+  else if (st === 'run') windX -= 0.55;
+  else if (sliding) { windY = -1.5; windX = -wallSide * 0.7; }
+  else if (st === 'dead') { windX = 0; windY = 0; }
+  const grav = st === 'dead' ? 0.85 : 0.52;
+  if (!sim.ready || teleported || dtRaw > 0.3 || dtRaw < 0) {
+    for (let sIdx = 0; sIdx < _CAPE_STRANDS; sIdx++) {
+      _restStrand(sim.cape, sim.capePrev, sIdx * _CAPE_PTS, _CAPE_PTS,
+        -7.6 + sIdx * 1.9, -6.6 + sIdx * 1.15 + bob, capeSeg);
+    }
+    for (let sIdx = 0; sIdx < _HAIR_STRANDS; sIdx++) {
+      _restStrand(sim.hair, sim.hairPrev, sIdx * _HAIR_PTS, _HAIR_PTS,
+        -5.4 - sIdx * 1.7, -13.8 + sIdx * 1.6 + bob, hairSeg);
+    }
+    _restStrand(sim.scarf, sim.scarfPrev, 0, _SCARF_PTS, -4.2, -4.4 + bob, 2.1);
+    sim.ready = true;
+  } else if (dtRaw > 0) {
+    const dtF = clamp(dtRaw * 60, 0.35, 2);
+    for (let sIdx = 0; sIdx < _CAPE_STRANDS; sIdx++) {
+      const seg = capeSeg * (sIdx === 1 ? 1.1 : sIdx === 3 ? 0.86 : 1); // حافة ممزقة
+      _stepStrand(sim.cape, sim.capePrev, sIdx * _CAPE_PTS, _CAPE_PTS,
+        -7.6 + sIdx * 1.9, -6.6 + sIdx * 1.15 + bob, seg,
+        dtF, grav, windX * (1.25 - sIdx * 0.22) - 0.3, windY, t, sIdx);
+    }
+    for (let sIdx = 0; sIdx < _HAIR_STRANDS; sIdx++) {
+      _stepStrand(sim.hair, sim.hairPrev, sIdx * _HAIR_PTS, _HAIR_PTS,
+        -5.4 - sIdx * 1.7, -13.8 + sIdx * 1.6 + bob, hairSeg,
+        dtF, grav * 0.62, windX * 1.25, windY * 1.2, t, 7 + sIdx);
+    }
+    _stepStrand(sim.scarf, sim.scarfPrev, 0, _SCARF_PTS, -4.2, -4.4 + bob, 2.1,
+      dtF, grav * 0.78, windX * 0.82, windY * 1.05 - 0.05, t, 13);
+  }
+  sim.lastT = t;
+
   ctx.save();
-  ctx.translate(1.2, headY);
-  ctx.rotate(st === 'run' ? 0.08 : 0);
-  // hood shell
-  ctx.beginPath();
-  ctx.moveTo(-5.2, 2.4);
-  ctx.quadraticCurveTo(-5.8, -4.6, 0.2, -6.2);
-  ctx.quadraticCurveTo(5.6, -4.4, 5.4, 1.4);
-  ctx.quadraticCurveTo(3.6, 3.4, 0, 3.6);
-  ctx.quadraticCurveTo(-3.4, 3.4, -5.2, 2.4);
-  ctx.closePath();
-  ctx.fillStyle = C.hood;
-  ctx.fill();
-  // face shadow
-  ctx.beginPath();
-  ctx.ellipse(0.4, 0.4, 3.6, 3.1, 0, 0, TAU);
-  ctx.fillStyle = '#0d0d1a';
-  ctx.fill();
-  // eyes — glow a touch brighter in umbra
-  const eyeGlow = umbra ? '#c9a6ff' : C.eye;
-  glow(ctx, -1.1, 0.2, 3.4, eyeGlow, 0.5 + ember * 0.4);
-  glow(ctx, 2.1, 0.2, 3.4, eyeGlow, 0.5 + ember * 0.4);
-  ctx.fillStyle = eyeGlow;
-  ctx.beginPath(); ctx.ellipse(-1.1, 0.2, 0.85, 1.05, 0, 0, TAU); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(2.1, 0.2, 0.85, 1.05, 0, 0, TAU); ctx.fill();
-  // hood point / feather
-  ctx.beginPath();
-  ctx.moveTo(-4.4, -3.2);
-  ctx.quadraticCurveTo(-9 - sway * 4, -6.5 + Math.sin(t * 3) * 0.8, -3.6, -6.4);
-  ctx.quadraticCurveTo(-3.6, -4.6, -4.4, -3.2);
-  ctx.closePath();
-  ctx.fillStyle = C.cloakLight;
-  ctx.fill();
-  ctx.restore();
+  ctx.translate((p.x || 0) + ox * f, (p.y || 0) + oy);
+  ctx.rotate(rot * f);
+  ctx.scale(f * sx, sy);
+  if (alpha < 1) ctx.globalAlpha *= alpha;
 
-  // ---- lantern (brass cage + flame)
-  const lgx = handX + 0.8, lgy = handY + 3.2;
-  ctx.save();
-  ctx.translate(lgx, lgy);
-  limb(ctx, 0, -3.4, 0, -1, 1.2, C.metal);
-  ctx.fillStyle = C.lantern;
-  rrPath(ctx, -3, -1, 6, 7, 1.6); ctx.fill();
-  ctx.fillStyle = withAlpha('#000', 0.35);
-  ctx.fillRect(-2.6, 0.2, 5.2, 5.4);
-  const fc = umbra ? '#a98aff' : C.flame;
-  glow(ctx, 0, 2.8, 5.4 * flick * (0.6 + ember * 0.7), fc, 0.95);
-  ctx.fillStyle = umbra ? '#e5d8ff' : '#fff3cf';
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.quadraticCurveTo(2.2, 2.6, 0, 6.2);
-  ctx.quadraticCurveTo(-2.2, 2.6, 0, 0);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = withAlpha(C.metal, 0.85);
-  ctx.lineWidth = 0.9;
-  ctx.beginPath();
-  ctx.moveTo(-3.4, -0.4); ctx.quadraticCurveTo(0, -3.2, 3.4, -0.4);
-  ctx.stroke();
-  ctx.restore();
+  /* ---- إضاءة الجمرة: هالة خلفية + نواة دافئة (تخبو في الأومبرا/الموت) ---- */
+  const lit = (umbra ? 0.4 : 1) * (st === 'dead' ? 0.35 : 1);
+  const glowR = lerp(15, 47, ember) * flick * lit;
+  glow(ctx, 4, 0, glowR, flame, 0.5 * (0.35 + ember * 0.65) * lit + 0.06);
+  glow(ctx, 4, 0, glowR * 0.4, flameCore, 0.75 * lit);
 
-  // ---- sylph wings while gliding
-  if (st === 'glide') {
-    const wa = Math.sin(t * 6) * 0.18;
-    for (const side of [-1, 1]) {
+  /* ---- صور الاندفاع الشبحية + خطوط سرعة ---- */
+  if (st === 'dash') {
+    glow(ctx, -5, 0, 27, flame, 0.4);
+    for (let i = 1; i <= 3; i++) {
       ctx.save();
-      ctx.translate(-2 + side * 1.5, -3);
-      ctx.rotate(side * 0.5 + wa * side);
+      ctx.globalAlpha *= 0.2 / i;
+      ctx.translate(-i * 6.5, i * 0.4);
+      fillRR(ctx, -5, -17, 10, 30, 4.5, flame);
+      ctx.restore();
+    }
+    ctx.strokeStyle = withAlpha(flame, 0.55);
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 4; i++) {
+      const ly = -12 + i * 7 + Math.sin(t * 31 + i * 2.4) * 1.6;
+      ctx.lineWidth = 1.1 - i * 0.16;
+      ctx.beginPath();
+      ctx.moveTo(-9 - i * 2.5, ly);
+      ctx.lineTo(-19 - i * 3.5, ly + 0.6);
+      ctx.stroke();
+    }
+  }
+
+  /* ---- العباءة: شرائط بين الخيوط الفيزيائية + بطانة + حافة مضيئة ---- */
+  for (let sIdx = 0; sIdx < _CAPE_STRANDS - 1; sIdx++) {
+    ctx.beginPath();
+    for (let i = 0; i < _CAPE_PTS; i++) {
+      const o = (sIdx * _CAPE_PTS + i) * 2;
+      if (i === 0) ctx.moveTo(sim.cape[o], sim.cape[o + 1]);
+      else ctx.lineTo(sim.cape[o], sim.cape[o + 1]);
+    }
+    for (let i = _CAPE_PTS - 1; i >= 0; i--) {
+      const o = ((sIdx + 1) * _CAPE_PTS + i) * 2;
+      ctx.lineTo(sim.cape[o], sim.cape[o + 1]);
+    }
+    ctx.closePath();
+    ctx.fillStyle = sIdx === 1 ? C.cloak : C.cloakDark;
+    ctx.fill();
+  }
+  // بطانة داخلية بلون الوشاح تلمع عند الحافة الأمامية للعباءة
+  ctx.beginPath();
+  for (let i = 0; i < _CAPE_PTS; i++) {
+    const o = (2 * _CAPE_PTS + i) * 2;
+    if (i === 0) ctx.moveTo(sim.cape[o], sim.cape[o + 1]);
+    else ctx.lineTo(sim.cape[o], sim.cape[o + 1]);
+  }
+  for (let i = _CAPE_PTS - 1; i >= 0; i--) {
+    const o = (3 * _CAPE_PTS + i) * 2;
+    ctx.lineTo(sim.cape[o], sim.cape[o + 1]);
+  }
+  ctx.closePath();
+  ctx.fillStyle = withAlpha(C.scarf, 0.34);
+  ctx.fill();
+  // حافة سفلية مذهبة + إضاءة حافة خلفية بلون الجمرة
+  ctx.strokeStyle = withAlpha(C.trim, 0.8);
+  ctx.lineWidth = 1.1;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (let sIdx = 0; sIdx < _CAPE_STRANDS; sIdx++) {
+    const o = (sIdx * _CAPE_PTS + _CAPE_PTS - 1) * 2;
+    if (sIdx === 0) ctx.moveTo(sim.cape[o], sim.cape[o + 1]);
+    else ctx.lineTo(sim.cape[o], sim.cape[o + 1]);
+  }
+  ctx.stroke();
+  ctx.strokeStyle = withAlpha(flame, 0.4 * lit + 0.12);
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  for (let i = 0; i < _CAPE_PTS; i++) {
+    const o = i * 2;
+    if (i === 0) ctx.moveTo(sim.cape[o], sim.cape[o + 1]);
+    else ctx.lineTo(sim.cape[o], sim.cape[o + 1]);
+  }
+  ctx.stroke();
+
+  /* ---- الشعر الهارب خلف القبعة (ضفيرة = حبات على الخيط) ---- */
+  _strokeStrand(ctx, sim.hair, 0, _HAIR_PTS, 3.1, 1.1, C.hair);
+  _strokeStrand(ctx, sim.hair, _HAIR_PTS, _HAIR_PTS, 2.5, 0.9, C.hair);
+  if (skinDef.hairStyle === 'braid') {
+    ctx.fillStyle = C.hair;
+    for (let i = 1; i < _HAIR_PTS; i++) {
+      const o = i * 2;
+      ctx.beginPath();
+      ctx.arc(sim.hair[o], sim.hair[o + 1], 1.65 - i * 0.22, 0, TAU);
+      ctx.fill();
+    }
+    const tip = (_HAIR_PTS - 1) * 2;
+    fillEllipse(ctx, sim.hair[tip], sim.hair[tip + 1] + 1.2, 1.15, 1.5, C.trim);
+  } else if (skinDef.hairStyle === 'mane') {
+    _strokeStrand(ctx, sim.hair, 0, _HAIR_PTS, 4.4, 1.6, withAlpha(C.hair, 0.55));
+  }
+
+  /* ---- أجنحة السيلف أثناء الانزلاق الهوائي ---- */
+  if (st === 'glide') {
+    const wa = Math.sin(t * 6.5) * 0.16;
+    for (let side = -1; side <= 1; side += 2) {
+      ctx.save();
+      ctx.translate(-2 + side * 1.6, -5 + bob);
+      ctx.rotate(side * 0.42 + wa * side);
       ctx.beginPath();
       ctx.moveTo(0, 0);
-      ctx.quadraticCurveTo(-14 * side, -9, -18 * side, 3);
-      ctx.quadraticCurveTo(-11 * side, 1, 0, 3.4);
+      ctx.quadraticCurveTo(-15 * side, -10, -20 * side, 2);
+      ctx.quadraticCurveTo(-12 * side, 0.5, 0, 4);
       ctx.closePath();
-      ctx.fillStyle = withAlpha('#9ff3ff', 0.24);
+      ctx.fillStyle = withAlpha(flame, 0.34);
       ctx.fill();
-      ctx.strokeStyle = withAlpha('#cff6ff', 0.5);
+      ctx.strokeStyle = withAlpha(flameCore, 0.5);
       ctx.lineWidth = 0.7;
       ctx.stroke();
       ctx.restore();
     }
   }
 
-  // ---- dash streak
-  if (st === 'dash') {
-    glow(ctx, -4, 1, 26, umbra ? '#8a6cff' : '#9ff3ff', 0.42, true);
-    for (let i = 1; i <= 3; i++) {
-      ctx.save();
-      ctx.globalAlpha = 0.16 / i;
-      ctx.translate(-i * 5.5, 0);
-      fillRR(ctx, -4.6, -9, 9.4, 16, 3.6, umbra ? '#8a6cff' : '#9ff3ff');
-      ctx.restore();
+  /* ---- الساقان والحذاءان: وضعية مميزة لكل حالة ---- */
+  const hipY = 4.6 + bob;
+  let fx1 = -2.1, fy1 = 13.6, fx2 = 2.6, fy2 = 13.6;   // قدم خلفية/أمامية
+  let bend1 = 1.6, bend2 = 1.6;                        // انحناء الركبة للأمام
+  if (st === 'run') {
+    const s1 = Math.sin(runPh), s2 = Math.sin(runPh + Math.PI);
+    fx1 = s1 * 6.4; fy1 = 13.7 - Math.max(0, -Math.cos(runPh)) * 3.4;
+    fx2 = s2 * 6.4; fy2 = 13.7 - Math.max(0, Math.cos(runPh)) * 3.4;
+    bend1 = 2.6; bend2 = 2.6;
+  } else if (st === 'jump' || st === 'djump') {
+    fx1 = -3.8; fy1 = 12.6; bend1 = 0.8;               // ساق متدلية بأصابع لأسفل
+    fx2 = 4.4; fy2 = 9.6; bend2 = 3.4;                 // ركبة أمامية مرفوعة
+    if (st === 'djump') { fx1 = -4.6; fy1 = 11.4; fx2 = 3.4; fy2 = 11.8; }
+  } else if (st === 'fall') {
+    const kick = Math.sin(t * 9) * 1.1;
+    fx1 = -2.6 + kick; fy1 = 13.4; fx2 = 3.1 - kick; fy2 = 12.4;
+    bend1 = 1.2; bend2 = 2.2;
+  } else if (st === 'glide') {
+    fx1 = -4.8; fy1 = 12.2; fx2 = -2.9; fy2 = 13.1; bend1 = 0.7; bend2 = 0.9;
+  } else if (st === 'dash') {
+    fx1 = -6.2; fy1 = 11.6; fx2 = 5.4; fy2 = 12.8; bend1 = 0.9; bend2 = 2.4;
+  } else if (st === 'land') {
+    fx1 = -4.4; fy1 = 13.4; fx2 = 4.8; fy2 = 13.4; bend1 = 3.2; bend2 = 3.2;
+  } else if (st === 'hurt') {
+    fx1 = -4.2; fy1 = 13.2; fx2 = 3.4; fy2 = 13.7; bend1 = 2.4; bend2 = 1.4;
+  } else if (st === 'dead') {
+    fx1 = -3.4; fy1 = 13; fx2 = 4.6; fy2 = 12.2; bend1 = 1; bend2 = 1.8;
+  } else if (groundSlide) {
+    fx1 = -1.5; fy1 = 13.2; bend1 = 3.6;               // مطوية تحتها
+    fx2 = 8.6; fy2 = 12.6; bend2 = 0.5;                // ممتدة للأمام
+  } else if (sliding) {
+    fx1 = wallSide * 5.6; fy1 = 8.6; bend1 = wallSide * 1.4;
+    fx2 = wallSide * 5.2; fy2 = 12.8; bend2 = wallSide * 1.8;
+  } else if (st === 'attack') {
+    fx1 = -4; fy1 = 13.6; fx2 = 4.6; fy2 = 13.6; bend1 = 2; bend2 = 2.6;
+  }
+  // ساق خلفية أغمق ثم أمامية (عمق بسيط)
+  const drawLeg = (hipX, fx, fy, bend, col) => {
+    const kx = (hipX + fx) / 2 + bend, ky = (hipY + fy) / 2 - 0.6;
+    limb(ctx, hipX, hipY, kx, ky, 3.5, col);
+    limb(ctx, kx, ky, fx, fy - 1.1, 2.7, col);
+    // حذاء بأصابع للأمام وشريط ذهبي
+    ctx.beginPath();
+    ctx.moveTo(fx - 1.7, fy - 1.6);
+    ctx.lineTo(fx + 2.9, fy - 0.7);
+    ctx.quadraticCurveTo(fx + 3.6, fy + 0.5, fx + 2.2, fy + 0.7);
+    ctx.lineTo(fx - 1.9, fy + 0.7);
+    ctx.closePath();
+    ctx.fillStyle = C.boot;
+    ctx.fill();
+    ctx.fillStyle = C.trim;
+    ctx.fillRect(fx - 1.7, fy - 1.9, 3.4, 0.95);
+  };
+  drawLeg(-1.7, fx1, fy1, bend1, '#14101f');
+  drawLeg(1.8, fx2, fy2, bend2, '#1b1626');
+
+  /* ---- الجذع: عباءة خارجية + صدرية + حزام + ختم جمرة ---- */
+  ctx.save();
+  ctx.translate(0, bob);
+  ctx.rotate(lean);
+  // تنورة العباءة فوق الوركين
+  ctx.beginPath();
+  ctx.moveTo(-6.3, -1);
+  ctx.quadraticCurveTo(-7.6, 4.8, -5.4, 7.8);
+  ctx.lineTo(-1.4, 5.6); ctx.lineTo(0.6, 7.8); ctx.lineTo(3.2, 5.4);
+  ctx.quadraticCurveTo(6.7, 5, 6.3, -1);
+  ctx.closePath();
+  ctx.fillStyle = C.cloakDark;
+  ctx.fill();
+  // جذع مدبب (أكتاف أعرض من الخصر = سيلويت واضح)
+  ctx.beginPath();
+  ctx.moveTo(-5.9, -8.4);
+  ctx.quadraticCurveTo(0, -10.1, 5.9, -8.4);
+  ctx.quadraticCurveTo(5.3, -2, 4.4, 3.4);
+  ctx.lineTo(-4.4, 3.4);
+  ctx.quadraticCurveTo(-5.3, -2, -5.9, -8.4);
+  ctx.closePath();
+  ctx.fillStyle = '#1b1626';
+  ctx.fill();
+  // إضاءة كتف من جهة الفانوس
+  ctx.beginPath();
+  ctx.moveTo(5.9, -8.4);
+  ctx.quadraticCurveTo(4.4, -2, 3.7, 3.4);
+  ctx.lineTo(2.2, 3.4);
+  ctx.quadraticCurveTo(3, -2, 3.4, -8.9);
+  ctx.closePath();
+  ctx.fillStyle = withAlpha(flame, 0.16 * lit + 0.04);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(-5.9, -8.4);
+  ctx.quadraticCurveTo(0, -10.1, 5.9, -8.4);
+  ctx.quadraticCurveTo(0, -7.2, -5.9, -8.4);
+  ctx.closePath();
+  ctx.fillStyle = C.cloakLight;
+  ctx.fill();
+  // صدرية على شكل V
+  ctx.beginPath();
+  ctx.moveTo(-3.1, -8.2); ctx.lineTo(3.1, -8.2); ctx.lineTo(0.4, -1.6);
+  ctx.closePath();
+  ctx.fillStyle = C.cloakDark;
+  ctx.fill();
+  ctx.strokeStyle = withAlpha(C.trim, 0.85);
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.moveTo(-3.1, -8.2); ctx.lineTo(0.4, -1.6); ctx.lineTo(3.1, -8.2);
+  ctx.stroke();
+  // ختم الجمرة على الصدر — ينبض مع مقياس الجمرة
+  const sigil = 0.55 + ember * 0.45;
+  glow(ctx, 0.4, -4.6, (4.5 + ember * 4.5) * flick, flame, 0.55 * sigil * lit);
+  ctx.fillStyle = withAlpha(flame, sigil);
+  ctx.beginPath();
+  ctx.moveTo(0.4, -7.3); ctx.lineTo(2.3, -4.6); ctx.lineTo(0.4, -1.9); ctx.lineTo(-1.5, -4.6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = withAlpha(flameCore, sigil);
+  ctx.beginPath();
+  ctx.moveTo(0.4, -5.9); ctx.lineTo(1.25, -4.6); ctx.lineTo(0.4, -3.3); ctx.lineTo(-0.45, -4.6);
+  ctx.closePath();
+  ctx.fill();
+  // حزام + إبزيم + جراب جانبي
+  ctx.fillStyle = C.boot;
+  ctx.fillRect(-4.6, 2.2, 9.2, 2);
+  ctx.fillStyle = C.trim;
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4 - Math.PI / 2;
+    const rr = i % 2 ? 0.85 : 1.75;
+    const px = 0.4 + Math.cos(a) * rr, py = 3.2 + Math.sin(a) * rr;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.closePath(); ctx.fill();
+  fillEllipse(ctx, 0.4, 3.2, 0.62, 0.62, flame);
+  fillRR(ctx, -5.6, 2.6, 2.9, 3.6, 0.9, C.scarf);
+  ctx.fillStyle = C.trim;
+  ctx.fillRect(-5.6, 2.6, 2.9, 0.9);
+  // درع كتف أمامي
+  ctx.beginPath();
+  ctx.ellipse(4.3, -8.2, 2.7, 2.1, -0.35, 0, TAU);
+  ctx.fillStyle = C.metal;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(4.3, -8.2, 2.7, 2.1, -0.35, Math.PI * 1.05, Math.PI * 1.95);
+  ctx.strokeStyle = withAlpha(flame, 0.65 * lit);
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+
+  /* ---- الذراعان + الفانوس المتأرجح ---- */
+  const shY = -6.8 + bob;
+  let hxF = 10.6, hyF = 0.6 + bob;                       // يد أمامية تحمل الشعلة
+  let hxB = -9.2, hyB = -0.4 + bob;                       // يد خلفية تحمل الفانوس
+  if (st === 'run') {
+    const sw = Math.sin(runPh + Math.PI) * 3.6;
+    hxF = 8.2 + sw * 0.55; hyF = 0.2 + bob + Math.abs(sw) * 0.3;
+    hxB = -6.8 - sw; hyB = 1.2 + bob + Math.abs(sw) * 0.35;
+  } else if (st === 'jump' || st === 'djump') {
+    hxF = 7.6; hyF = -8.6 + bob; hxB = -7.8; hyB = -3.4 + bob;
+  } else if (st === 'fall') {
+    const flap = Math.sin(t * 11) * 1.3;
+    hxF = 9.4; hyF = -7.6 + flap; hxB = -8.6; hyB = -6.6 - flap;
+  } else if (st === 'glide') {
+    hxF = 10.4; hyF = -4.6 + bob; hxB = -10.2; hyB = -4.2 + bob;
+  } else if (st === 'dash') {
+    hxF = -3.4; hyF = 2.2; hxB = -8.8; hyB = -1.4;
+  } else if (st === 'attack') {
+    const k = clamp(stT / 0.2, 0, 1);
+    const ext = easeOutBack(k, 1.6);
+    hxF = lerp(8.6, 16.2, ext); hyF = lerp(0.4, -3.2, ext) + bob;
+    hxB = lerp(-7.4, -9.4, ext); hyB = 2.6 + bob;
+  } else if (st === 'nova') {
+    const k = Math.sin(clamp(stT / 0.5, 0, 1) * Math.PI);
+    hxF = lerp(8.6, 5.4, k); hyF = lerp(0.4, -15.5, k);
+    hxB = lerp(-7.4, -5.6, k); hyB = lerp(1.6, -13.5, k);
+  } else if (st === 'hurt') {
+    hxF = 8.8; hyF = -9.4 + bob; hxB = -8.6; hyB = -8.2 + bob;
+  } else if (st === 'dead') {
+    hxF = 6.4; hyF = 4.6; hxB = -6.8; hyB = 4.2;
+  } else if (groundSlide) {
+    hxF = 5.4; hyF = 5.8; hxB = -7.6; hyB = 6.4;         // يد تسند الأرض
+  } else if (sliding) {
+    hxF = wallSide * 8.8; hyF = -6.2 + bob;              // يد تحك الجدار
+    hxB = -wallSide * 7.8; hyB = 0.6 + bob;
+  } else if (st === 'idle') {
+    hxF = 10.6 + Math.sin(t * 2.1) * 0.35; hyF = 0.6 + bob;
+    hxB = -9.2; hyB = -0.2 + bob;
+  }
+  const drawArm = (shX, hx, hy, col, cuff) => {
+    const ex = (shX + hx) / 2 + 1.1, ey = (shY + hy) / 2 + 1.7;
+    limb(ctx, shX, shY, ex, ey, 3.6, col);
+    limb(ctx, ex, ey, hx, hy, 2.9, col);
+    fillEllipse(ctx, hx, hy, 1.85, 1.85, cuff);          // كم واسع
+    fillEllipse(ctx, hx, hy, 1.15, 1.15, C.skin);        // يد
+  };
+  drawArm(-3.4, hxB, hyB, '#171226', C.cloak);
+  drawArm(3.6, hxF, hyF, '#1b1626', C.cloak);
+
+  /* ---- قوس الهجوم + شرارات ---- */
+  if (st === 'attack') {
+    const k = clamp(stT / 0.2, 0, 1);
+    const a = Math.sin(k * Math.PI);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = withAlpha(flame, 0.75 * a);
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(6, -3 + bob, 13.5, -0.95 + k * 0.5, 0.75 + k * 0.5);
+    ctx.stroke();
+    ctx.strokeStyle = withAlpha(flameCore, 0.6 * a);
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(6, -3 + bob, 11.6, -0.8 + k * 0.5, 0.6 + k * 0.5);
+    ctx.stroke();
+    ctx.fillStyle = withAlpha(flameCore, 0.9 * a);
+    for (let i = 0; i < 5; i++) {
+      const ang = -0.8 + i * 0.36 + k * 0.5;
+      const rr = 13.5 + Math.sin(i * 2.7 + t * 20) * 1.6;
+      ctx.beginPath();
+      ctx.arc(6 + Math.cos(ang) * rr, -3 + bob + Math.sin(ang) * rr, 0.85, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  /* ---- حلقة النوفا ---- */
+  if (st === 'nova') {
+    const k = clamp(stT / 0.5, 0, 1);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = withAlpha(flame, 0.8 * (1 - k));
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(0, -4 + bob, 8 + k * 26, 0, TAU);
+    ctx.stroke();
+    ctx.strokeStyle = withAlpha(flameCore, 0.55 * (1 - k));
+    ctx.lineWidth = 1.1;
+    for (let i = 0; i < 8; i++) {
+      const ang = i * TAU / 8 + k * 0.7;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(ang) * (7 + k * 18), -4 + bob + Math.sin(ang) * (7 + k * 18));
+      ctx.lineTo(Math.cos(ang) * (12 + k * 26), -4 + bob + Math.sin(ang) * (12 + k * 26));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  /* ---- شرارات احتكاك الجدار ---- */
+  if (sliding && !groundSlide) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = withAlpha(flameCore, 0.9);
+    for (let i = 0; i < 4; i++) {
+      const ph = (t * 2.6 + i * 0.27) % 1;
+      ctx.beginPath();
+      ctx.arc(hxF + wallSide * 1.2 - wallSide * ph * 3.4,
+        hyF + ph * 7 - 1, 0.8 * (1 - ph) + 0.25, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /* ---- الوشاح: لفّة رقبة + ذيل فيزيائي ---- */
+  if (skinDef.scarf) {
+    _strokeStrand(ctx, sim.scarf, 0, _SCARF_PTS, 2.7, 1.2, C.scarf);
+    const tip = (_SCARF_PTS - 1) * 2;
+    ctx.strokeStyle = C.trim;
+    ctx.lineWidth = 0.8;
+    for (let i = -1; i <= 1; i++) {
+      ctx.beginPath();
+      ctx.moveTo(sim.scarf[tip], sim.scarf[tip + 1]);
+      ctx.lineTo(sim.scarf[tip] + i * 1.1 - 0.6, sim.scarf[tip + 1] + 2.1);
+      ctx.stroke();
     }
   }
 
-  // ---- damage flash
-  if (p.hurtFlash > 0) {
+  /* ---- الرأس التشيبي المعتمد: قبعة ساحرة عريضة + وجه ظل + عينان متوهجتان ---- */
+  const headX = 0.8 + lean * 3.2, headY = -13.6 + bob * 1.25;
+  const headTilt = st === 'run' ? 0.08 : st === 'fall' ? -0.12
+    : st === 'hurt' ? -0.3 : st === 'dead' ? 0.38 : Math.sin(t * 1.4) * 0.025;
+  ctx.save();
+  ctx.translate(headX, headY);
+  ctx.rotate(headTilt);
+  const tipSway = clamp(-fwdSpeed * 0.02, -3, 3) + Math.sin(t * 3.1) * 0.8
+    + (st === 'dash' ? -4.5 : 0) + (st === 'glide' ? -2 : 0);
+  // كتلة شعر داكنة كبيرة خلف الوجه وحول الخدين
+  ctx.beginPath();
+  ctx.ellipse(-0.4, 2.8, 8.3, 7.4, 0, 0, TAU);
+  ctx.fillStyle = C.hair;
+  ctx.fill();
+  limb(ctx, -6.8, 0.8, -8.2, 8.6, 4.2, C.hair);
+  limb(ctx, 6.4, 0.4, 7.4, 7.2, 3.4, C.hair);
+  // وجه ظل كامل بلا ملامح (التصميم المعتمد)
+  ctx.beginPath();
+  ctx.ellipse(1, 3.9, 6.15, 5.55, 0, 0, TAU);
+  ctx.fillStyle = C.skin;
+  ctx.fill();
+  glow(ctx, 2.4, 3.8, 7.5, flame, 0.2 * lit);
+  ctx.beginPath();
+  ctx.ellipse(1, 3.9, 6.15, 5.55, 0, Math.PI * 0.08, Math.PI * 0.92);
+  ctx.strokeStyle = withAlpha(flame, 0.28 * lit);
+  ctx.lineWidth = 0.9;
+  ctx.stroke();
+  // عينان كبيرتان متوهجتان بلون السكن
+  const blink = ((t % 3.7) < 0.12 && st === 'idle') || ((t % 4.9) < 0.1 && st === 'run');
+  const eyesShut = blink || st === 'hurt' || st === 'dead';
+  const lookX = st === 'run' || st === 'dash' ? 0.42 : 0.24;
+  const lookY = st === 'jump' ? -0.35 : st === 'fall' ? 0.3 : 0;
+  if (eyesShut) {
+    ctx.strokeStyle = eyeCol;
+    ctx.lineWidth = 1.25;
+    ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(1.7, 3.9); ctx.quadraticCurveTo(3.55, 5, 5.4, 3.9); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-3.55, 3.9); ctx.quadraticCurveTo(-1.95, 4.9, -0.35, 3.9); ctx.stroke();
+  } else {
+    for (const [ex, er] of [[3.55, 1], [-1.95, 0.88]]) {
+      glow(ctx, ex + lookX * er, 3.9 + lookY, 5.4 * er, eyeCol, (0.55 + ember * 0.4) * lit);
+      ctx.beginPath();
+      ctx.ellipse(ex, 3.9 + lookY, 1.42 * er, 2.35 * er, 0, 0, TAU);
+      ctx.fillStyle = eyeCol;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(ex + lookX * er, 3.75 + lookY, 0.34 * er, 1.35 * er, 0, 0, TAU);
+      ctx.fillStyle = flameCore;
+      ctx.fill();
+    }
+  }
+  // غرة داكنة مسننة فوق العينين
+  ctx.beginPath();
+  ctx.moveTo(-5.6, 0.2);
+  ctx.quadraticCurveTo(-3.5, -3.2, 0.8, -3.3);
+  ctx.quadraticCurveTo(5.2, -3.2, 7, -0.1);
+  ctx.lineTo(5.3, -1.1); ctx.lineTo(4.2, 0.7); ctx.lineTo(2.7, -1.3);
+  ctx.lineTo(1.3, 0.5); ctx.lineTo(-0.2, -1.4); ctx.lineTo(-1.7, 0.4);
+  ctx.lineTo(-3.2, -1.3); ctx.lineTo(-4.5, 0.3);
+  ctx.closePath();
+  ctx.fillStyle = C.hair;
+  ctx.fill();
+  // تاج القبعة الطويل المنحني للخلف
+  ctx.beginPath();
+  ctx.moveTo(-8.6, -4.2);
+  ctx.quadraticCurveTo(-9.8, -11.5, -14.8 + tipSway, -16.8);
+  ctx.quadraticCurveTo(-10.5 + tipSway * 0.5, -17.8, -5.8, -15.6);
+  ctx.quadraticCurveTo(1.5, -16.8, 5.8, -12.4);
+  ctx.quadraticCurveTo(8.6, -8.6, 8.2, -4.6);
+  ctx.quadraticCurveTo(0, -6.8, -8.6, -4.2);
+  ctx.closePath();
+  ctx.fillStyle = C.hood;
+  ctx.fill();
+  // طيات وإضاءة على التاج
+  ctx.beginPath();
+  ctx.moveTo(-6.4, -6.2);
+  ctx.quadraticCurveTo(-7.4, -12, -11.6 + tipSway, -15.4);
+  ctx.quadraticCurveTo(-6.8, -14.6, -3.4, -13.4);
+  ctx.quadraticCurveTo(-3.8, -9, -4.4, -6.4);
+  ctx.closePath();
+  ctx.fillStyle = withAlpha(C.cloakLight, 0.55);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(2.8, -14.8);
+  ctx.quadraticCurveTo(6.6, -11.4, 7.2, -6.4);
+  ctx.quadraticCurveTo(4.8, -7.6, 3.4, -10.8);
+  ctx.closePath();
+  ctx.fillStyle = withAlpha(flame, 0.22 * lit);
+  ctx.fill();
+  // شريط القبعة
+  ctx.beginPath();
+  ctx.moveTo(-8.7, -5.4);
+  ctx.quadraticCurveTo(0, -7.6, 8.3, -5.6);
+  ctx.lineTo(8.1, -3.9);
+  ctx.quadraticCurveTo(0, -5.9, -8.5, -3.7);
+  ctx.closePath();
+  ctx.fillStyle = C.cloakDark;
+  ctx.fill();
+  // حافة عريضة مائلة بأطراف مدببة (أهم عنصر في السيلويت)
+  ctx.beginPath();
+  ctx.moveTo(-18.4, -0.8);
+  ctx.quadraticCurveTo(-13, -6.4, -2, -6.7);
+  ctx.quadraticCurveTo(10, -7, 18.6, -9.2);
+  ctx.quadraticCurveTo(16.8, -3.4, 9, -0.7);
+  ctx.quadraticCurveTo(-2, 1.7, -12.5, 1.2);
+  ctx.quadraticCurveTo(-17.6, 0.8, -18.4, -0.8);
+  ctx.closePath();
+  ctx.fillStyle = C.hood;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(-16.5, -1.7);
+  ctx.quadraticCurveTo(-8, -5.7, 4, -6);
+  ctx.quadraticCurveTo(12, -6.2, 16.8, -8.2);
+  ctx.quadraticCurveTo(13.5, -3.8, 6, -2.2);
+  ctx.quadraticCurveTo(-7, -0.6, -16.5, -1.7);
+  ctx.closePath();
+  ctx.fillStyle = withAlpha(C.cloakLight, 0.62);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(-18.4, -0.8);
+  ctx.quadraticCurveTo(-2, 1.7, 9, -0.7);
+  ctx.quadraticCurveTo(16.8, -3.4, 18.6, -9.2);
+  ctx.strokeStyle = withAlpha(C.trim, 0.9);
+  ctx.lineWidth = 1.05;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-18.4, -0.8);
+  ctx.quadraticCurveTo(-13, -6.4, -2, -6.7);
+  ctx.strokeStyle = withAlpha(flame, 0.45 * lit);
+  ctx.lineWidth = 0.9;
+  ctx.stroke();
+
+  /* إكسسوار القبعة حسب السكن المعتمد */
+  const star = (x, y, r, col, rot = 0) => {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = rot + i * Math.PI / 5 - Math.PI / 2;
+      const rr = i % 2 ? r * 0.46 : r;
+      const px = x + Math.cos(a) * rr, py = y + Math.sin(a) * rr;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath(); ctx.fill();
+  };
+  const crescent = (x, y, r, col) => {
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+    ctx.fillStyle = C.hood;
+    ctx.beginPath(); ctx.arc(x + r * 0.48, y - r * 0.28, r * 0.82, 0, TAU); ctx.fill();
+  };
+  const flower = (x, y, r, petal, center) => {
+    for (let i = 0; i < 5; i++) {
+      const a = i * TAU / 5 - Math.PI / 2;
+      fillEllipse(ctx, x + Math.cos(a) * r * 0.72, y + Math.sin(a) * r * 0.72,
+        r * 0.58, r * 0.42, petal, a);
+    }
+    fillEllipse(ctx, x, y, r * 0.34, r * 0.34, center);
+  };
+  const leaf = (x, y, len, ang, col) => {
+    ctx.save(); ctx.translate(x, y); ctx.rotate(ang);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(len * 0.45, -len * 0.34, len, 0);
+    ctx.quadraticCurveTo(len * 0.45, len * 0.3, 0, 0);
+    ctx.closePath(); ctx.fillStyle = col; ctx.fill();
+    ctx.restore();
+  };
+  const acc = skinDef.accessory;
+  if (acc === 'star_moon') {
+    star(-5.2, -8.6, 2.5, C.trim, 0.25);
+    crescent(-1.2, -10.8, 2.15, C.trim);
+    star(3.8, -7.8, 1.25, C.trim, -0.2);
+  } else if (acc === 'forest_flower') {
+    leaf(-7.6, -8.8, 5.2, -0.65, C.cloakLight);
+    leaf(-6.8, -6.8, 4.6, 0.25, C.cloak);
+    flower(-3.4, -9.4, 2.7, '#fffaf0', '#f59e0b');
+    flower(1.8, -6.9, 1.45, '#fffaf0', '#f59e0b');
+  } else if (acc === 'ember_star') {
+    star(-3.6, -9.2, 2.7, C.trim, 0.2);
+    star(0.8, -7.5, 1.7, flame, -0.25);
+    fillEllipse(ctx, -3.6, -9.2, 0.75, 0.75, flameCore);
+  } else if (acc === 'snowflake') {
+    ctx.strokeStyle = '#e0f2fe';
+    ctx.lineWidth = 1.05;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 6; i++) {
+      const a = i * Math.PI / 3;
+      const x2 = -3.2 + Math.cos(a) * 3.4, y2 = -9.6 + Math.sin(a) * 3.4;
+      ctx.beginPath(); ctx.moveTo(-3.2, -9.6); ctx.lineTo(x2, y2); ctx.stroke();
+      const bx = -3.2 + Math.cos(a) * 2.25, by = -9.6 + Math.sin(a) * 2.25;
+      for (const da of [-0.7, 0.7]) {
+        ctx.beginPath(); ctx.moveTo(bx, by);
+        ctx.lineTo(bx + Math.cos(a + da) * 1.25, by + Math.sin(a + da) * 1.25);
+        ctx.stroke();
+      }
+    }
+    fillEllipse(ctx, -3.2, -9.6, 0.65, 0.65, '#ffffff');
+  } else if (acc === 'gold_stars') {
+    star(-6, -8.2, 2.15, C.trim, 0.15);
+    star(-2.7, -10.4, 2.75, '#fbbf24', -0.15);
+    star(1.6, -8.1, 1.9, C.trim, 0.3);
+    star(5, -6.7, 1.25, '#fbbf24', 0);
+  } else if (acc === 'autumn_leaf') {
+    leaf(-8.2, -8.4, 7.2, -0.72, '#f97316');
+    leaf(-7.4, -6.7, 6.4, -0.18, '#dc2626');
+    leaf(-6.2, -10.2, 5.4, -1.12, '#ef4444');
+    star(-3.2, -8.8, 2.35, C.trim, 0.2);
+  } else if (acc === 'crescent_star') {
+    crescent(-2.2, -11.2, 2.45, '#e9d5ff');
+    star(-5.8, -8.2, 2.35, C.trim, 0.2);
+    star(2.4, -7.9, 1.35, C.trim, -0.2);
+  } else if (acc === 'blossoms') {
+    flower(-6.2, -7.7, 2.05, '#f9a8d4', '#fdf4ff');
+    flower(-3.2, -9.8, 2.55, '#f0abfc', '#fff7ed');
+    flower(0.4, -8.5, 2.2, '#f9a8d4', '#fdf4ff');
+    flower(3.8, -7.2, 1.55, '#fbcfe8', '#fff7ed');
+    ctx.strokeStyle = C.trim; ctx.lineWidth = 0.75;
+    ctx.beginPath(); ctx.moveTo(-8.8, -3.4); ctx.lineTo(-8.8, 0.8); ctx.stroke();
+    ctx.fillStyle = C.trim;
+    ctx.beginPath();
+    ctx.moveTo(-8.8, 0.8); ctx.lineTo(-7.9, 2.3); ctx.lineTo(-8.8, 3.7); ctx.lineTo(-9.7, 2.3);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+
+  /* لفّة الوشاح حول الرقبة فوق الصدر */
+  if (skinDef.scarf) {
+    ctx.beginPath();
+    ctx.moveTo(-5.4, -4.7 + bob);
+    ctx.lineTo(6.4, -4.9 + bob);
+    ctx.quadraticCurveTo(5.2, -0.8 + bob, 3.4, 2.8 + bob);
+    ctx.lineTo(0.8, 0.9 + bob);
+    ctx.lineTo(-1.8, 3.4 + bob);
+    ctx.quadraticCurveTo(-4.6, 0.2 + bob, -5.4, -4.7 + bob);
+    ctx.closePath();
+    ctx.fillStyle = C.scarf;
+    ctx.fill();
+
+  }
+
+  /* ---- الفانوس: قفص نحاسي متأرجح كبندول من اليد ---- */
+  const pend = clamp(-fwdSpeed * 0.0035, -0.55, 0.55)
+    + Math.sin(t * (st === 'run' ? 7.5 : 2.6)) * (st === 'run' ? 0.3 : 0.1)
+    + (st === 'dash' ? -0.7 : 0) + (air ? clamp(vy * 0.0006, -0.3, 0.35) : 0);
+  const lgx = hxB + Math.sin(pend) * 4.4;
+  const lgy = hyB + Math.cos(pend) * 4.4 + 2.4;
+  ctx.save();
+  ctx.translate(lgx, lgy);
+  ctx.rotate(pend * 0.65);
+  ctx.scale(1.12, 1.12);
+  limb(ctx, -Math.sin(pend) * 4.4, -Math.cos(pend) * 4.4 - 1.6, 0, -2.2, 1.1, C.metal);
+  glow(ctx, 0, 1.4, (8.5 + ember * 7) * flick * lit, flame, 0.85 * lit);
+  // قفص
+  ctx.fillStyle = C.lantern;
+  rrPath(ctx, -3.3, -2.4, 6.6, 7.6, 1.7); ctx.fill();
+  ctx.fillStyle = 'rgba(8,6,14,0.72)';
+  ctx.fillRect(-2.7, -1.5, 5.4, 5.9);
+  // لهب متعرج
+  const fh = (3.6 + ember * 2.2) * flick * (st === 'dead' ? 0.45 : 1);
+  ctx.fillStyle = flame;
+  ctx.beginPath();
+  ctx.moveTo(0, 3.9 - fh);
+  ctx.quadraticCurveTo(2.1, 1.8, 0.9, 4.1);
+  ctx.quadraticCurveTo(0, 4.7, -0.9, 4.1);
+  ctx.quadraticCurveTo(-2.1, 1.8, 0, 3.9 - fh);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = flameCore;
+  ctx.beginPath();
+  ctx.moveTo(0, 3.9 - fh * 0.58);
+  ctx.quadraticCurveTo(1.15, 2.6, 0.45, 4.2);
+  ctx.quadraticCurveTo(0, 4.6, -0.45, 4.2);
+  ctx.quadraticCurveTo(-1.15, 2.6, 0, 3.9 - fh * 0.58);
+  ctx.closePath();
+  ctx.fill();
+  // قضبان القفص + مقبض + قاعدة
+  ctx.strokeStyle = withAlpha(C.metal, 0.9);
+  ctx.lineWidth = 0.85;
+  ctx.beginPath();
+  ctx.moveTo(-1.65, -1.6); ctx.lineTo(-1.65, 4.5);
+  ctx.moveTo(1.65, -1.6); ctx.lineTo(1.65, 4.5);
+  ctx.moveTo(-3.3, 1.4); ctx.lineTo(3.3, 1.4);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-3.7, -2.2); ctx.quadraticCurveTo(0, -5.4, 3.7, -2.2);
+  ctx.strokeStyle = C.lantern;
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.fillStyle = C.lantern;
+  ctx.fillRect(-3.7, 5, 7.4, 1.3);
+  fillEllipse(ctx, 0, 7.1, 0.95, 1.1, C.trim);        // خرزة متدلية
+  ctx.restore();
+
+  /* ---- شعلة صغيرة فوق اليد الأمامية (كما في التصميم المعتمد) ---- */
+  if (st !== 'dead') {
+    const hf = (st === 'attack' ? 1.45 : st === 'nova' ? 1.7 : 1)
+      * (0.75 + ember * 0.45) * flick;
+    glow(ctx, hxF + 0.4, hyF - 4.6 * hf, 9.5 * hf, flame, 0.8 * lit);
+    ctx.fillStyle = flame;
+    ctx.beginPath();
+    ctx.moveTo(hxF + 0.4, hyF - 8.6 * hf);
+    ctx.quadraticCurveTo(hxF + 3.1 * hf, hyF - 4.4 * hf, hxF + 1.7 * hf, hyF - 1.5 * hf);
+    ctx.quadraticCurveTo(hxF + 0.4, hyF - 0.7 * hf, hxF - 1.1 * hf, hyF - 1.5 * hf);
+    ctx.quadraticCurveTo(hxF - 2.5 * hf, hyF - 4.8 * hf, hxF + 0.4, hyF - 8.6 * hf);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = flameCore;
+    ctx.beginPath();
+    ctx.moveTo(hxF + 0.4, hyF - 5.6 * hf);
+    ctx.quadraticCurveTo(hxF + 1.7 * hf, hyF - 3.2 * hf, hxF + 0.9 * hf, hyF - 1.6 * hf);
+    ctx.quadraticCurveTo(hxF + 0.4, hyF - 1.1 * hf, hxF - 0.3 * hf, hyF - 1.6 * hf);
+    ctx.quadraticCurveTo(hxF - 1.1 * hf, hyF - 3.4 * hf, hxF + 0.4, hyF - 5.6 * hf);
+    ctx.closePath(); ctx.fill();
+  }
+
+  /* ---- جمرات مدارية حولها بقدر مقياس الجمرة ---- */
+  if (st !== 'dead' && ember > 0.12) {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    ctx.globalAlpha = clamp(p.hurtFlash, 0, 1) * 0.8;
-    fillRR(ctx, -5.5, -19, 11, 32, 4, '#ff4d6d');
+    for (let i = 0; i < 3; i++) {
+      const ang = t * (1.15 + i * 0.33) + i * 2.15;
+      const rr = 10.5 + i * 2.6 + Math.sin(t * 2.3 + i * 1.8) * 1.7;
+      const mx = Math.cos(ang) * rr * 0.92;
+      const my = -4 + bob + Math.sin(ang) * rr * 0.62;
+      const a = ember * (0.35 + 0.4 * (0.5 + 0.5 * Math.sin(t * 3.7 + i * 2.4))) * lit;
+      glow(ctx, mx, my, 4.2, flame, a);
+      ctx.fillStyle = withAlpha(flameCore, Math.min(1, a + 0.25));
+      ctx.beginPath();
+      ctx.arc(mx, my, 0.8, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /* ---- وميض الإصابة ---- */
+  if ((p.hurtFlash || 0) > 0) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = clamp(p.hurtFlash, 0, 1) * 0.75;
+    fillRR(ctx, -6.5, -21, 13, 36, 5, '#ff4d6d');
     ctx.restore();
   }
 

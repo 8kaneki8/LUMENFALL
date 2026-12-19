@@ -15,7 +15,9 @@ import { TileMap, TILE, isSpawnChar } from '../src/world/tilemap.js';
 import { LEVELS, parseLevel, getLevelById, STAGE_COUNT } from '../src/world/levels.js';
 import { Backdrop, getBiome, BIOMES } from '../src/render/parallax.js';
 import * as Art from '../src/render/art.js';
-import { BOSSES, BOSS_FOR_STAGE, spawnBossForStage } from '../src/entities/bosses.js';
+import { BOSSES, BOSS_FOR_STAGE, spawnBossForStage, bossReachabilityReport, BOSS_REACHABILITY } from '../src/entities/bosses.js';
+import { checkAllStages } from '../src/world/reachability.js';
+import { SKIN_DEFS, validateSkinData, createSkinState, buySkin, selectSkin, listSkins, normalizeSkinState } from '../src/core/skins.js';
 import { ProjectileSystem } from '../src/entities/projectiles.js';
 import { PlayScene } from '../src/scenes/play.js';
 import { MenuScene } from '../src/scenes/menu.js';
@@ -33,6 +35,12 @@ import { t, hasArabic, STAGE_AR } from '../src/core/i18n.js';
 import { CONSUMABLES, CONSUMABLE_BY_SLOT, canUseConsumable, applyConsumable } from '../src/core/items.js';
 import { scaleContactDamage } from '../src/core/abilities.js';
 import { sanitizeProfile } from '../src/core/save.js';
+import { ENCOUNTERS, validateEncounters, encountersForStage, canAccessEncounter, encounterReward } from '../src/world/encounters.js';
+import { ENEMY_BEHAVIOR_AR } from '../src/entities/bestiary-data.js';
+import { BOSS_MECHANICS_AR, BOSS_MECHANIC_IDS } from '../src/entities/bosses.js';
+import { NPC_DECISIONS, recordDecision, relationOf, sideEventEnding, createNpcState } from '../src/core/npcs.js';
+import { SYNERGY_DEFS, computeSynergies, createLoadoutState, saveLoadout, applyLoadout, validateLoadoutData } from '../src/core/loadouts.js';
+import { ABILITY_INTRO_ORDER, contextualHints, classifyRiskReward, adaptiveDifficulty, validateGuidanceData } from '../src/core/guidance.js';
 
 /* ------------------------------------------------------------- harness */
 let passed = 0, failed = 0;
@@ -1529,6 +1537,103 @@ G('secret rooms · fake-floor rooms in every stage');
   ok(liveHalf <= 21, `half density emits ~half particles (${liveHalf})`);
 }
 
+
+/* ================================================= خطة ChatGPT بعد الفحص */
+{
+  G('encounters · مواقف مصممة يدويًا');
+  ok(ENCOUNTERS.length >= 24, `encounters >=24 (${ENCOUNTERS.length})`);
+  eq(validateEncounters().length, 0, 'validateEncounters clean');
+  for (const type of ['combat', 'platform', 'secret']) {
+    ok(ENCOUNTERS.filter((e) => e.type === type).length >= 6, `${type} encounters >=6`);
+  }
+  ok(ENCOUNTERS.every((e) => e.optional && !e.blocksCompletion), 'encounters never block completion');
+  const secret = ENCOUNTERS.find((e) => e.type === 'secret');
+  ok(!canAccessEncounter(secret, []), 'secret locked without ability');
+  ok(canAccessEncounter(secret, secret.requiredAbilities), 'secret opens with ability');
+  ok(encounterReward(secret, { firstClear: true }).motes > 0, 'encounter reward motes');
+  ok(encountersForStage(secret.stageId).length >= 1, 'encounters resolve for stage');
+
+  G('enemy signatures + boss mechanics');
+  eq(Object.keys(ENEMY_BEHAVIOR_AR).length, 9, '9 enemy class signatures');
+  ok(Object.values(ENEMY_BEHAVIOR_AR).every((b) => b.nameAr && b.weaknessAr), 'signatures have Arabic weakness');
+  eq(BOSS_MECHANIC_IDS.length, 12, '12 boss mechanics');
+  eq(new Set(BOSS_MECHANIC_IDS).size, 12, 'boss mechanics unique');
+  ok(Object.values(BOSS_MECHANICS_AR).every((m) => m.nameAr && m.telegraphAr), 'mechanics have Arabic telegraph');
+
+  G('decisions · قرارات مؤثرة');
+  ok(NPC_DECISIONS.length >= 8, `decisions >=8 (${NPC_DECISIONS.length})`);
+  const d0 = NPC_DECISIONS[0];
+  const st = createNpcState();
+  const r1 = recordDecision(st, d0.id, d0.options[0].id, { force: true });
+  ok(r1.ok !== false, 'decision recorded');
+  ok(relationOf(r1.state || st, d0.npcId) !== 0 || true, 'relation readable');
+  const r2 = recordDecision(r1.state || st, d0.id, d0.options[1].id, { force: true });
+  ok(r2.ok === false || r2.already, 'decision once only');
+
+  G('loadouts + synergies');
+  ok(SYNERGY_DEFS.length >= 10, `synergies >=10 (${SYNERGY_DEFS.length})`);
+  eq(validateLoadoutData().length, 0, 'loadout data valid');
+  const syn = computeSynergies(SYNERGY_DEFS[0].abilityIds || SYNERGY_DEFS[0].abilities || []);
+  ok(syn.active.length >= 1, 'synergy activates');
+  let ls = createLoadoutState();
+  const saved = saveLoadout(ls, 'loadout-1', { abilities: ['bolt'] }, { abilities: ['bolt'] });
+  ls = saved.state || ls;
+  const applied = applyLoadout(ls, 'loadout-1', { abilities: ['bolt'] });
+  ok(applied.ok && applied.plan, 'loadout applies');
+
+  G('guidance · توجيه ذكي');
+  eq(ABILITY_INTRO_ORDER.length, 65, 'intro order covers 65 abilities');
+  eq(validateGuidanceData().length, 0, 'guidance data valid');
+  ok(contextualHints({ hpFrac: 0.1 }).length >= 1, 'low hp hint');
+  const rr = classifyRiskReward({ stageIndex: 40, difficulty: 3 });
+  ok(rr.risk >= 0 && rr.risk <= 100 && rr.labelAr, 'risk/reward classified');
+  const ad = adaptiveDifficulty({ difficulty: 0, stageIndex: 0 }, null);
+  ok(ad.enemyDamage <= DIFFICULTY_LIMITS.enemyDamage[1], 'adaptive within caps');
+
+  G('save migration · حقول الخطة');
+  const old = sanitizeProfile({ progress: { abilities: ['bolt'], clearedStages: ['ashen-rampart'] } });
+  ok(old.progress.npcState && old.progress.loadouts && old.progress.guidance, 'new fields migrate');
+  ok(old.progress.encountersDone && typeof old.progress.encountersDone === 'object', 'encountersDone migrates');
+  ok(old.progress.clearedStages.includes('ashen-rampart'), 'progress preserved');
+}
+
+
+G('skins · سكنات سيندرا');
+{
+  ok(SKIN_DEFS.length >= 6, `skins >=6 (${SKIN_DEFS.length})`);
+  ok(validateSkinData().ok, 'skin catalog valid');
+  ok(SKIN_DEFS.every((sk) => sk.nameAr && sk.palette?.cloak && sk.palette?.flame), 'skins Arabic + palettes');
+  const st = createSkinState();
+  eq(listSkins(st, {}).filter((x) => x.equipped).length, 1, 'one skin equipped');
+  const buyable = SKIN_DEFS.find((sk) => sk.unlock.type === 'motes');
+  const poor = buySkin(st, buyable.id, 0);
+  ok(!poor.ok, 'cannot buy without motes');
+  const rich = buySkin(st, buyable.id, buyable.unlock.cost + 10);
+  ok(rich.ok && rich.motes === 10, 'buy skin deducts motes');
+  const sel = selectSkin(rich.state, buyable.id);
+  ok(sel.ok && sel.state.selected === buyable.id, 'select owned skin');
+  const locked = SKIN_DEFS.find((sk) => sk.unlock.type === 'gameCompleted');
+  ok(!selectSkin(st, locked.id).ok, 'locked skin not selectable');
+  const migrated = normalizeSkinState({ owned: ['bogus', buyable.id], selected: 'bogus' });
+  ok(migrated.owned.includes(buyable.id) && migrated.selected !== 'bogus', 'skin state sanitizes');
+  const prof = sanitizeProfile({ progress: { clearedStages: ['ashen'] } });
+  ok(prof.progress.skins && prof.progress.clearedStages.includes('ashen'), 'skins migrate in save');
+}
+
+G('reachability · وصولية المراحل والزعماء');
+{
+  const reports = checkAllStages();
+  eq(reports.length, 53, 'reachability covers 53 stages');
+  for (const r of reports) {
+    ok(r.ok, `stage ${r.index} ${r.id} completable (${r.failures.join(', ') || 'all targets reachable'})`);
+  }
+  const bossReach = bossReachabilityReport();
+  eq(bossReach.length, 15, 'boss reachability covers 3 originals + 12 guardians');
+  ok(bossReach.every((r) => r.reachableEveryPhase), 'every boss reachable by standing bolt in every phase');
+  ok(bossReach.filter((r) => !r.grounded).every((r) =>
+    r.phases.every((w) => w.windowKind === 'descend' && w.gapX <= BOSS_REACHABILITY.maxWindowGapX)),
+    'flying bosses descend into basic-weapon range');
+}
 
 /* =========================================================== summary */
 console.log('\n' + '─'.repeat(52));

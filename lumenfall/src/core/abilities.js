@@ -270,6 +270,7 @@ export function computeAbilityStats(unlockedInput) {
     maxHpBonus: 0, damageTakenMul: 1, iframeMul: 1, shieldPoints: 0,
     emberRegenMul: 1, emberCostMul: 1, darkDrainMul: 1,
     boltDamageBonus: 0, boltSpeedMul: 1, boltCooldownMul: 1, dashCooldownMul: 1,
+    damageMul: 1, // مضاعف ضرر عام (تآزر loadouts.js يدمجه عبر applySynergiesToStats)
     dashDamageBonus: 0, critChance: 0, critMul: 1.5, lifesteal: 0,
     xpMul: 1, moteMul: 1, magnetRadius: 0, aggroMul: 1,
     lightRadiusMul: 1, secretRadius: 0, treasureRadius: 0,
@@ -391,7 +392,7 @@ export function modifyOutgoingDamage(player, baseDamage, ctx = {}) {
   const unlocked = normalizeUnlocked(player?.abilityLevels ?? player?.abilities);
   const stats = player?.abilityStats || computeAbilityStats(unlocked);
   const rt = player?.abilityRuntime || createAbilityRuntime();
-  let mul = 1;
+  let mul = stats.damageMul || 1; // يشمل أثر تآزر المجموعات إن دُمج في الإحصاءات
   let crit = false;
   if (stats.critChance > 0 && (ctx.random || Math.random)() < stats.critChance) {
     crit = true; mul *= stats.critMul;

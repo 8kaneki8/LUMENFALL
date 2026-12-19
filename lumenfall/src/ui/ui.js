@@ -15,8 +15,8 @@ export const UI = {
   ink: '#05060c',
   inkSoft: '#0b0f1c',
   text: '#d7deef',
-  dim: '#7f8bab',
-  faint: '#4a5470',
+  dim: '#93a5c4',
+  faint: '#68779e',
   ember: '#ffb347',
   emberDeep: '#c05a1d',
   lumen: '#9ff3ff',
@@ -40,7 +40,7 @@ export function text(ctx, str, x, y, opts = {}) {
   } = opts;
   // Arabic must be drawn as one shaped run: per-character letter-spacing
   // would sever letter joining and reverse the reading order.
-  if (hasArabic(str)) { letter = 0; font = '"Segoe UI", Tahoma, system-ui, sans-serif'; }
+  if (hasArabic(str)) { letter = 0; font = '"Segoe UI", Tahoma, system-ui, sans-serif'; if (!shadow && !glow) shadow = 2.5; }
   size *= clamp(UI.textScale || 1, 0.85, 1.4);
   if (UI.highContrast) {
     if (color === UI.dim) color = '#c3cbe4';
@@ -97,6 +97,15 @@ export function panel(ctx, x, y, w, h, opts = {}) {
     ctx.restore();
   }
   if (border) { ctx.strokeStyle = border; ctx.lineWidth = borderW; ctx.stroke(); }
+  // Inner top highlight: a lit edge so panels read as raised glass.
+  ctx.save();
+  ctx.beginPath(); roundRect(ctx, x, y, w, h, r); ctx.clip();
+  const hg = ctx.createLinearGradient(x, y, x, y + Math.min(18, h));
+  hg.addColorStop(0, 'rgba(255,246,221,0.10)');
+  hg.addColorStop(1, 'rgba(255,246,221,0)');
+  ctx.fillStyle = hg;
+  ctx.fillRect(x, y, w, Math.min(18, h));
+  ctx.restore();
   ctx.restore();
 }
 
@@ -118,6 +127,13 @@ export function bar(ctx, x, y, w, h, pct, opts = {}) {
     ctx.restore();
     if (glow) { ctx.shadowColor = fill; ctx.shadowBlur = glow; ctx.fillStyle = fill; ctx.fillRect(x, y, fw, h); }
   }
+  if (fw > 0.5) { // gloss line along the fill's top edge
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.fillRect(x + 1, y + 1, Math.max(0, fw - 2), 1);
+  }
+  // Quarter ticks (boss phase thresholds read at a glance).
+  ctx.fillStyle = 'rgba(5,6,12,0.55)';
+  for (const q of [0.25, 0.5, 0.75]) ctx.fillRect(x + w * q - 0.5, y + 1, 1, h - 2);
   if (marker) {
     ctx.fillStyle = markerColor;
     ctx.fillRect(x + w * clamp01(pct) - 1, y - 2, 2, h + 4);
@@ -287,8 +303,11 @@ export class NavList {
         ctx.globalAlpha = 0.9 * dim;
         ctx.beginPath();
         roundRect(ctx, this.x - 4, y - 2, this.w, this.rowH + 4, 6);
-        const g = ctx.createLinearGradient(this.x - 4, 0, this.x + this.w, 0);
-        g.addColorStop(0, `rgba(255,179,71,${0.16 + glow * 0.06})`);
+        // Highlight fades away from the reading edge (mirrored in RTL).
+        const g = this.rtl
+          ? ctx.createLinearGradient(this.x + this.w, 0, this.x - 4, 0)
+          : ctx.createLinearGradient(this.x - 4, 0, this.x + this.w, 0);
+        g.addColorStop(0, `rgba(255,179,71,${0.20 + glow * 0.07})`);
         g.addColorStop(1, 'rgba(255,179,71,0)');
         ctx.fillStyle = g;
         ctx.fill();

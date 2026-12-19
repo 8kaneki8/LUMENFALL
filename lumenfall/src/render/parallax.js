@@ -377,6 +377,16 @@ class Layer {
         ctx.lineTo(ox + this.patternW + 60, baseY);
         ctx.closePath();
         ctx.fill();
+        // Rim light on the ridge so peaks separate from the sky.
+        ctx.strokeStyle = withAlphaSafe(gl || '#ffd79a', 0.22);
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        for (const s of this.shapes) {
+          ctx.moveTo(ox + s.x - s.width * 0.18, baseY - s.height * 0.82);
+          ctx.lineTo(ox + s.x, baseY - s.height);
+          ctx.lineTo(ox + s.x + s.width * 0.22, baseY - s.height * 0.86);
+        }
+        ctx.stroke();
         break;
 
       case 'ruins':
@@ -393,11 +403,16 @@ class Layer {
             ctx.closePath();
             ctx.fill();
           }
-          // window slits
-          ctx.fillStyle = withAlphaSafe('#000', 0.35);
+          // window slits, a few still lit
           for (let n = 0; n < s.notches; n++) {
+            const lit = ((s.seed * 7 + n * 3) % 1) > 0.55;
+            ctx.fillStyle = lit
+              ? withAlphaSafe(gl || '#ffd79a', 0.34 + 0.14 * Math.sin(t * 1.7 + s.seed * 9 + n))
+              : withAlphaSafe('#000', 0.35);
             ctx.fillRect(ox + s.x + s.width * 0.35, baseY - s.height + 20 + n * 26, s.width * 0.3, 10);
           }
+          ctx.fillStyle = withAlphaSafe(gl || '#ffd79a', 0.16);
+          ctx.fillRect(ox + s.x, baseY - s.height, s.width, 2);
         }
         break;
 
@@ -454,6 +469,14 @@ class Layer {
             ctx.fill();
           }
           if (gl) {
+            // Moonlit rim on the canopy's upper edge.
+            ctx.strokeStyle = withAlphaSafe(gl, 0.28);
+            ctx.lineWidth = 1.3;
+            for (const b of s.canopy) {
+              ctx.beginPath();
+              ctx.arc(ox + s.x + s.lean + b.dx + sw, baseY - s.trunkH + b.dy, b.r * 0.96, Math.PI * 1.08, Math.PI * 1.72);
+              ctx.stroke();
+            }
             for (const b of s.canopy) {
               const a = 0.12 + 0.08 * Math.sin(t * 1.6 + b.dx * 0.1);
               ctx.fillStyle = withAlphaSafe(gl, a);
@@ -522,6 +545,12 @@ class Layer {
           ctx.quadraticCurveTo(ox + s.x + w * 0.5, baseY - h * 1.02, ox + s.x, baseY - h * 0.52);
           ctx.closePath();
           ctx.fill();
+          ctx.strokeStyle = withAlphaSafe(gl || '#9ff3ff', 0.18);
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(ox + s.x, baseY - h * 0.62);
+          ctx.quadraticCurveTo(ox + s.x + w * 0.5, baseY - h * 1.16, ox + s.x + w, baseY - h * 0.62);
+          ctx.stroke();
         }
         break;
 
@@ -625,6 +654,16 @@ class Layer {
           ctx.beginPath();
           ctx.arc(ox + s.x, viewH * s.y, s.r, 0, TAU);
           ctx.fill();
+          if (s.r > 1.45) { // four-point sparkle on bright stars only
+            const L = s.r * 3.4 * tw;
+            ctx.globalAlpha = (this.cfg.alpha ?? 1) * tw * 0.55;
+            ctx.strokeStyle = col;
+            ctx.lineWidth = 0.8;
+            ctx.beginPath();
+            ctx.moveTo(ox + s.x - L, viewH * s.y); ctx.lineTo(ox + s.x + L, viewH * s.y);
+            ctx.moveTo(ox + s.x, viewH * s.y - L); ctx.lineTo(ox + s.x, viewH * s.y + L);
+            ctx.stroke();
+          }
           ctx.globalAlpha = this.cfg.alpha ?? 1;
         }
         break;
@@ -774,6 +813,11 @@ export class Backdrop {
       ctx.beginPath();
       ctx.arc(sx, sy, b.sun.r * 0.28, 0, TAU);
       ctx.fill();
+      ctx.strokeStyle = this._rgba(b.sun.color, b.sun.alpha * 0.55);
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(sx, sy, b.sun.r * (0.42 + 0.02 * Math.sin(this.t * 0.8)), 0, TAU);
+      ctx.stroke();
     }
 
     // drifting embers/spores drawn behind layers
@@ -808,6 +852,13 @@ export class Backdrop {
     g.addColorStop(1, this._rgba(b.fog, 0));
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, viewW, viewH);
+    // A thinner, faster-drifting fog band near the horizon for depth.
+    const drift = ((cam.x * 0.12 + this.t * 9) % (viewW + 360)) - 180;
+    const bg = ctx.createRadialGradient(drift, y, 0, drift, y, 260);
+    bg.addColorStop(0, this._rgba(b.fog, b.fogAlpha * strength * 0.8));
+    bg.addColorStop(1, this._rgba(b.fog, 0));
+    ctx.fillStyle = bg;
+    ctx.fillRect(drift - 260, y - 70, 520, 140);
   }
 
   /** Weather pass drawn above gameplay (rain streaks, sparks). */

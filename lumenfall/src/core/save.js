@@ -10,6 +10,14 @@ import {
   buySkill as buySkillPure, respecSkills as respecSkillsPure,
   skillPointsForProgress,
 } from './abilities.js';
+import { createNpcState, normalizeNpcState } from './npcs.js';
+import { createLoadoutState, normalizeLoadouts } from './loadouts.js';
+import { createGuidanceState, normalizeGuidanceState } from './guidance.js';
+import {
+  createSkinState, normalizeSkinState, claimUnlockedSkins,
+  buySkin as buySkinPure, selectSkin as selectSkinPure,
+  grantSkin as grantSkinPure, listSkins, selectedSkin as selectedSkinDef,
+} from './skins.js';
 
 export const SAVE_KEY = 'lumenfall.profile';
 export const SAVE_VERSION = 5; // v5: عناصر استهلاكية + New Game Plus (ترحيل آمن من v4 بالدمج)
@@ -141,6 +149,12 @@ export function makeDefaultProfile() {
       ngPlus: 0,              // عدد دورات NG+ المبدوءة
       gameCompleted: false,   // أُنهيت آخر مرحلة مرة على الأقل
       starterItemsGranted: true, // الحزمة موجودة في المخزون الافتراضي أعلاه
+      // --- أنظمة نقية مدمجة (حقول إضافية، ترحيل آمن بالدمج دون رفع الإصدار):
+      npcState: createNpcState(),       // قرارات/علاقات/سمعة/مهام جانبية (npcs.js)
+      loadouts: createLoadoutState(),   // 3 مجموعات تجهيز + تآزر (loadouts.js)
+      guidance: createGuidanceState(),  // تعريف قدرات/تلميحات/أداء (guidance.js)
+      encountersDone: {},               // مواقف مصممة منجزة (encounters.js)
+      skins: createSkinState(),         // مظاهر سيندرا {owned, selected} (skins.js)
     },
     achievements: {},
     stats: {
@@ -354,9 +368,22 @@ export function sanitizeProfile(data) {
   p.fastTravel.unlocked = cleanIdList(p.fastTravel.unlocked);
   if (typeof p.fastTravel.last !== 'string' ||
       !p.fastTravel.unlocked.includes(p.fastTravel.last)) p.fastTravel.last = null;
+  // أنظمة نقية مدمجة: تنقية آمنة لحفظ قديم يفتقد الحقول (mergeDefaults
+  // يملؤها افتراضيًا) أو يحمل قيمًا تالفة/معرفات غير مفتوحة.
+  p.npcState = normalizeNpcState(p.npcState);
+  p.loadouts = normalizeLoadouts(p.loadouts, {
+    abilities: p.abilities, clearedStages: p.clearedStages,
+  });
+  p.guidance = normalizeGuidanceState(p.guidance);
+  p.encountersDone = isObj(p.encountersDone)
+    ? Object.fromEntries(Object.entries(p.encountersDone).filter(([k, v]) => k && v).slice(0, 200)) : {};
   p.ngPlus = Math.round(clampNum(p.ngPlus, 0, 99, 0));
   p.gameCompleted = p.gameCompleted === true ||
     (Array.isArray(p.clearedStages) && p.clearedStages.includes('broken-empire-4'));
+  // سكنات سيندرا: تنقية + مطالبة بما استوفى شرطه من التقدم الحالي، فيبقى
+  // مملوكًا حتى بعد تصفير NG+. حفظ قديم بلا الحقل يأخذ الافتراضي من الدمج،
+  // وأي شكل بديل/تالف يُنقّى في skins.js دون مساس بباقي التقدم.
+  p.skins = normalizeSkinState(p.skins, p);
   // حزمة بداية العناصر الاستهلاكية: تُمنح مرة واحدة فقط (حفظ قديم أو جديد).
   if (p.starterItemsGranted !== true) {
     p.starterItemsGranted = true;
@@ -652,6 +679,7 @@ export class SaveManager {
   markGameCompleted() {
     if (!this.data.progress.gameCompleted) {
       this.data.progress.gameCompleted = true;
+      this.syncSkinUnlocks(); // يفتح سكن «جمرة التاج»
       this.queueSave();
     }
     return true;
@@ -666,6 +694,7 @@ export class SaveManager {
   startNewGamePlus() {
     const p = this.data.progress;
     if (!p.gameCompleted) return 0;
+    this.syncSkinUnlocks(); // المطالبة قبل تصفير المراحل/الأسرار حتى لا تضيع السكنات
     p.ngPlus = Math.min(99, (p.ngPlus || 0) + 1);
     p.clearedStages = [];
     p.unlockedStages = 1;
@@ -674,6 +703,13 @@ export class SaveManager {
     p.secretsFound = {};
     p.quests = {};
     p.fastTravel = { unlocked: [], last: null };
+    // الشخصيات تتذكر قراراتك وعلاقاتك عبر الدورات، لكن مهامها الجانبية
+    // ونهايات أحداثها تُعاد لتلعبها من جديد في الدورة التالية.
+    p.npcState = normalizeNpcState(p.npcState);
+    p.npcState.quests = {};
+    for (const flag of Object.keys(p.npcState.flags)) {
+      if (flag.startsWith('ending-claimed:')) delete p.npcState.flags[flag];
+    }
     // مكافأة بداية الدورة: قارورتا شفاء وقارورة نور.
     this.addItem('ember_flask', 2);
     this.addItem('lumen_vial', 1);
@@ -697,6 +733,93 @@ export class SaveManager {
     return true;
   }
   questStatus(questId) { return this.data.progress.quests[questId]?.status || null; }
+
+  /* --------------------------------- أنظمة نقية: شخصيات/مجموعات/إرشاد */
+  /** حفظ حالة الشخصيات بعد تنقيتها (قرارات/علاقات/مهام جانبية). */
+  setNpcState(state) {
+    this.data.progress.npcState = normalizeNpcState(state);
+    this.queueSave();
+    return this.data.progress.npcState;
+  }
+  get npcState() { return this.data.progress.npcState; }
+
+  /** حفظ مجموعات التجهيز منقّاة ضد قدرات اللاعب وتقدمه الحاليين. */
+  setLoadouts(state) {
+    const p = this.data.progress;
+    p.loadouts = normalizeLoadouts(state, {
+      abilities: p.abilities, clearedStages: p.clearedStages,
+    });
+    this.queueSave();
+    return p.loadouts;
+  }
+  get loadouts() { return this.data.progress.loadouts; }
+
+  /** حفظ حالة الإرشاد (تعريف قدرات/تلميحات/عينات أداء) بعد تنقيتها. */
+  setGuidance(state) {
+    this.data.progress.guidance = normalizeGuidanceState(state);
+    this.queueSave();
+    return this.data.progress.guidance;
+  }
+  get guidance() { return this.data.progress.guidance; }
+
+  /* ------------------------------------------------- سكنات سيندرا */
+  get skins() { return this.data.progress.skins; }
+
+  /** تعريف السكن المُجهَّز حاليًا (للرسم في القائمة واللعب). */
+  selectedSkin() {
+    return selectedSkinDef(this.data.progress.skins, this.data.progress);
+  }
+
+  /** قائمة السكنات بحالاتها للقائمة العربية (مجهز/مفتوح/قابل للشراء/مقفل). */
+  skinList() {
+    return listSkins(this.data.progress.skins, this.data.progress);
+  }
+
+  /**
+   * مطالبة بسكنات التقدم المستوفاة (مراحل/أسرار/إنهاء لعبة) حتى تبقى
+   * مملوكة بعد NG+. ترجع معرفات ما فُتح حديثًا.
+   */
+  syncSkinUnlocks() {
+    const p = this.data.progress;
+    const { state, claimed } = claimUnlockedSkins(p.skins, p);
+    p.skins = state;
+    if (claimed.length) this.queueSave();
+    return claimed;
+  }
+
+  /** شراء سكن بالجمرات وتجهيزه فورًا عند النجاح. يرجع نتيجة skins.buySkin. */
+  buySkin(skinId) {
+    const p = this.data.progress;
+    const result = buySkinPure(p.skins, skinId, p.motes, p);
+    if (!result.ok) return result;
+    p.motes = result.motes;
+    p.skins = selectSkinPure(result.state, skinId, p).state;
+    this.save();
+    this._emit();
+    return result;
+  }
+
+  /** تجهيز سكن مفتوح. يرجع نتيجة skins.selectSkin. */
+  selectSkin(skinId) {
+    const p = this.data.progress;
+    const result = selectSkinPure(p.skins, skinId, p);
+    if (result.ok) {
+      p.skins = result.state;
+      this.save();
+      this._emit();
+    }
+    return result;
+  }
+
+  /** منح سكن كمكافأة حدث/قصة. يرجع نتيجة skins.grantSkin. */
+  grantSkin(skinId) {
+    const result = grantSkinPure(this.data.progress.skins, skinId);
+    if (result.ok) {
+      this.data.progress.skins = result.state;
+      this.queueSave();
+    }
+    return result;
+  }
 
   discoverEnemy(kindId) {
     if (!kindId || this.data.progress.discoveredEnemies.includes(kindId)) return false;
@@ -833,6 +956,7 @@ export class SaveManager {
     this.unlockFastTravel(r.stageId);
     this.addXp(50 + (r.secrets || 0) * 10 + (r.bossDefeated ? 60 : 0));
     this.awardProgressSkillPoints();
+    this.syncSkinUnlocks(); // سكنات المراحل/الأسرار تُطالَب فور استيفائها
     this._checkMeta(earned);
     this.save();
     this._emit();

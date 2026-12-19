@@ -28,6 +28,8 @@ import { ACTIONS, HUMAN_KEY } from '../core/input.js';
 import { Particles } from '../core/particles.js';
 import { t, isArabic, STAGE_AR } from '../core/i18n.js';
 import { CONSUMABLES } from '../core/items.js';
+import { listLoadoutViews, saveLoadout, applyLoadout, captureLoadout } from '../core/loadouts.js';
+import { listSkins, SKIN_STRINGS_AR } from '../core/skins.js';
 
 const VW = 640;
 const VH = 360;
@@ -72,7 +74,7 @@ const L = {
     questMotes: 'جامع الجمرات', questSecrets: 'باحث الآثار', questAch: 'صائد الإنجازات',
     loreLocked: 'صدى صامت — أنهِ المرحلة لتسمعه.',
     progress: 'التقدم', reward: 'المكافأة',
-    heroName: 'سيندرا · حاملة الجمرة', skillPoints: 'نقطة مهارة', comingSoon: 'هذه المنطقة لم تُفتح بعد في هذه النسخة', page: 'صفحة',
+    heroName: 'سيندرا · حاملة الجمرة', skins: 'مظهر سيندرا', skillPoints: 'نقطة مهارة', comingSoon: 'هذه المنطقة لم تُفتح بعد في هذه النسخة', page: 'صفحة',
   },
   en: {
     worldMap: 'World Map', worldMapSub: 'The Ember\'s journey across Aurelia',
@@ -100,7 +102,7 @@ const L = {
     questMotes: 'Mote gatherer', questSecrets: 'Relic seeker', questAch: 'Achievement hunter',
     loreLocked: 'A silent echo — clear the stage to hear it.',
     progress: 'Progress', reward: 'Reward',
-    heroName: 'Cindra · Sparkbearer', skillPoints: 'skill pts', comingSoon: 'This region is not yet open in this build', page: 'Page',
+    heroName: 'Cindra · Sparkbearer', skins: 'Cindra\'s Look', skillPoints: 'skill pts', comingSoon: 'This region is not yet open in this build', page: 'Page',
   },
 };
 
@@ -339,6 +341,16 @@ export class MenuScene {
       onLocked: () => { this.audio.playSfx('ui_error', { vol: 0.45 }); this._toast(this.tr('lockedPrior')); },
     });
     this.skillSel = { tree: 0, node: 0 };
+    this.skinSel = 0;
+    // هياكل رسم ثابتة حتى تستمر فيزياء العباءة/الشعر بين الإطارات
+    const heroStub = () => ({
+      x: 0, y: 0, vx: 0, vy: 0, facing: 1, state: 'idle', stateTime: 0,
+      animPhase: 0, ember01: 0.85, hurtFlash: 0, mode: 'lumen',
+      wallDir: 0, onGround: true,
+    });
+    this._heroStub = heroStub();
+    this._skinPreviewStub = heroStub();
+    this._skinCardStubs = Array.from({ length: 12 }, heroStub);
     this.bestiarySel = 0;
     this.inventorySel = 0;
     this.questSel = 0;
@@ -440,6 +452,12 @@ export class MenuScene {
     else if (name === 'credits' || name === 'quests') this._setBiome('tower');
     else if (name === 'skills') this._setBiome('cistern');
     else if (name === 'inventory') this._setBiome('ashen');
+    else if (name === 'skins') {
+      this._setBiome('tower');
+      if (typeof this.save.syncSkinUnlocks === 'function') this.save.syncSkinUnlocks();
+      const eq = this._skinEntries().findIndex((e) => e.equipped);
+      if (eq >= 0) this.skinSel = eq;
+    }
     else if (name === 'victory') this._setBiome('spire');
     else this._setBiome('spire');
 
@@ -489,9 +507,10 @@ export class MenuScene {
       case 'mobile': rows = this._mobileRows(); break;
       case 'controls': rows = this._controlsRows(); break;
       case 'achievements': rows = this._achievementRows(); break;
+      case 'loadouts': rows = this._loadoutRows(); break;
       case 'victory': rows = this._victoryRows(); break;
       // Custom-drawn screens own their navigation (see update()).
-      case 'skills': case 'bestiary': case 'inventory': case 'quests': rows = []; break;
+      case 'skills': case 'bestiary': case 'inventory': case 'quests': case 'skins': rows = []; break;
       default: rows = [{ label: 'Back', onConfirm: () => this._goto('main') }];
     }
     this.nav.setRows(rows, false);
@@ -532,9 +551,46 @@ export class MenuScene {
     rows.push({ label: this.L('bestiary'), icon: 'book', value: `${this._bestiaryEntries().filter((e) => e.discovered).length}/${this._bestiaryEntries().length}`, onConfirm: () => this._goto('bestiary') });
     rows.push({ label: this.L('inventory'), icon: 'bag', onConfirm: () => this._goto('inventory') });
     rows.push({ label: this.L('quests'), icon: 'scroll', onConfirm: () => this._goto('quests') });
+    rows.push({
+      label: this.L('skins'), icon: 'star',
+      value: typeof this.save.selectedSkin === 'function' ? this.save.selectedSkin().nameAr : '',
+      onConfirm: () => this._goto('skins'),
+    });
+    rows.push({ label: 'مجموعات التجهيز', icon: 'bag', value: '٣ خانات · تركيبات قدرات', onConfirm: () => this._goto('loadouts') });
     rows.push({ label: this.tr('achievements'), icon: 'star', value: `${this.save.earnedCount()}/${ACHIEVEMENTS.length}`, onConfirm: () => this._goto('achievements') });
     rows.push({ label: this.tr('settings'), icon: 'gear', onConfirm: () => this._goto('settings') });
     rows.push({ label: this.tr('credits'), icon: 'scroll', onConfirm: () => this._goto('credits') });
+    return rows;
+  }
+
+  _loadoutRows() {
+    const prog = this.save.progress;
+    const ctx = { abilities: prog.abilities || [], clearedStages: prog.clearedStages || [], inventory: prog.inventory?.items || {} };
+    const rows = [];
+    for (const view of listLoadoutViews(prog.loadouts, ctx)) {
+      const syn = (view.synergySummaryAr || []).join(' · ');
+      rows.push({
+        label: `${view.isActive ? '● ' : ''}${view.nameAr}`,
+        value: syn || `${(view.abilities || []).length} قدرة`,
+        onConfirm: () => {
+          const r = applyLoadout(prog.loadouts, view.id, ctx);
+          if (typeof this.save.setLoadouts === 'function') this.save.setLoadouts(r.state);
+          for (const [slot, item] of Object.entries(r.plan?.equipment || {})) {
+            if (item && typeof this.save.equip === 'function') this.save.equip(slot, item);
+          }
+          this._goto('loadouts');
+        },
+      });
+      rows.push({
+        label: `حفظ الحالي في: ${view.nameAr}`,
+        onConfirm: () => {
+          const r = saveLoadout(prog.loadouts, view.id, captureLoadout(prog), ctx);
+          if (typeof this.save.setLoadouts === 'function') this.save.setLoadouts(r.state);
+          this._goto('loadouts');
+        },
+      });
+    }
+    rows.push(this._backRow());
     return rows;
   }
 
@@ -1291,6 +1347,7 @@ export class MenuScene {
     if (this.screen === 'bestiary') { this._updateGrid('bestiary'); return; }
     if (this.screen === 'inventory') { this._updateGrid('inventory'); return; }
     if (this.screen === 'quests') { this._updateQuests(); return; }
+    if (this.screen === 'skins') { this._updateSkins(); return; }
 
     // While awaiting a rebind the list is frozen; the DOM key handler owns input.
     if (this.capture) return;
@@ -1406,6 +1463,7 @@ export class MenuScene {
       else if (this.screen === 'skills') this._pointerSkills(e);
       else if (this.screen === 'bestiary' || this.screen === 'inventory') this._pointerGrid(e, this.screen);
       else if (this.screen === 'quests') this._pointerQuests(e);
+      else if (this.screen === 'skins') this._pointerSkins(e);
       else if (e.type === 'down') this._pointerNavList(e);
     }
   }
@@ -1593,11 +1651,13 @@ export class MenuScene {
       case 'bestiary': this._drawBestiary(ctx); break;
       case 'inventory': this._drawInventory(ctx); break;
       case 'quests': this._drawQuests(ctx); break;
+      case 'skins': this._drawSkins(ctx); break;
       case 'settings': this._drawStandard(ctx, this.tr('settingsTitle'), this.tr('settingsSub')); break;
       case 'audio': this._drawStandard(ctx, this.tr('audioTitle'), this.tr('audioSub')); this._drawAudioGuides(ctx); break;
       case 'mobile': this._drawStandard(ctx, this.tr('mobileTitle'), this.tr('mobileSub')); break;
       case 'controls': this._drawControls(ctx); break;
       case 'achievements': this._drawAchievements(ctx); break;
+      case 'loadouts': this._drawStandard(ctx, 'مجموعات التجهيز', 'احفظ تجهيزك الحالي أو طبّق مجموعة — التركيبات النشطة تظهر بجانب كل خانة'); break;
       case 'credits': this._drawCredits(ctx); break;
       case 'victory': this._drawVictory(ctx); break;
       case 'intro': this._drawIntro(ctx); break;
@@ -1642,14 +1702,14 @@ export class MenuScene {
     ctx.restore();
 
     const facing = isArabic(this.lang) ? 1 : -1; // gaze toward the menu
+    const stub = this._heroStub;
+    stub.facing = facing;
+    stub.ember01 = 0.82 + Math.sin(this.t * 1.8) * 0.1;
     ctx.save();
     ctx.translate(x, groundY - 14 * scale + Math.sin(this.t * 1.4) * 1.6);
     ctx.scale(scale, scale);
-    drawCindra(ctx, {
-      x: 0, y: 0, vx: 0, vy: 0, facing, state: 'idle', stateTime: 0,
-      animPhase: 0, ember01: 0.82 + Math.sin(this.t * 1.8) * 0.1,
-      hurtFlash: 0, mode: 'ember',
-    }, this.t);
+    drawCindra(ctx, stub, this.t,
+      typeof this.save.selectedSkin === 'function' ? this.save.selectedSkin() : undefined);
     ctx.restore();
     text(ctx, this.L('heroName'), x, groundY + 26, {
       size: 9, align: 'center', color: UI.dim, weight: 700,
@@ -1970,6 +2030,190 @@ export class MenuScene {
         : !item.owned ? this.L('notOwned') : item.equipped ? `${this.L('equipped')} · ENTER ${this.L('unequip')}` : `ENTER ${this.L('equip')}`);
   }
 
+  /* ------------------------------------------------------------- skins */
+  /** سكنات سيندرا بحالاتها من الحفظ (مجهز/مفتوح/قابل للشراء/مقفل). */
+  _skinEntries() {
+    if (typeof this.save.skinList === 'function') return this.save.skinList();
+    return listSkins(this.save.progress?.skins, this.save.progress || {});
+  }
+
+  _skinCardRect(i) {
+    const rtl = isArabic(this.lang);
+    const cols = 4, w = 88, h = 100, gap = 8;
+    const gridW = cols * w + (cols - 1) * gap;
+    const x0 = rtl ? VW - 24 - gridW : 24;
+    const col = i % cols, row = Math.floor(i / cols);
+    const visualCol = rtl ? (cols - 1 - col) : col; // RTL: الأول أقصى اليمين
+    return { x: x0 + visualCol * (w + gap), y: 76 + row * (h + 10), w, h };
+  }
+
+  _updateSkins() {
+    if (this._cancelToMain()) return;
+    const count = this._skinEntries().length;
+    const nav = this.input.nav();
+    const rtl = isArabic(this.lang);
+    let idx = this.skinSel;
+    if (nav.x) idx += (rtl ? -nav.x : nav.x);
+    if (nav.y) idx += nav.y * 4;
+    idx = clamp(idx, 0, Math.max(0, count - 1));
+    if (idx !== this.skinSel) {
+      this.skinSel = idx;
+      this.audio.playSfx('ui_move', { vol: 0.4, throttle: 40 });
+    }
+    if (this.input.justPressed('CONFIRM') || this.input.justPressed('INTERACT')) {
+      this._confirmSkin(this._skinEntries()[this.skinSel]);
+    }
+  }
+
+  _pointerSkins(e) {
+    if (e.type !== 'down') return;
+    const entries = this._skinEntries();
+    for (let i = 0; i < entries.length; i++) {
+      const r = this._skinCardRect(i);
+      if (e.x >= r.x && e.x <= r.x + r.w && e.y >= r.y && e.y <= r.y + r.h) {
+        const again = this.skinSel === i;
+        this.skinSel = i;
+        this.audio.playSfx('ui_move', { vol: 0.4 });
+        if (again) this._confirmSkin(entries[i]); // نقرة ثانية = تجهيز/شراء
+        return;
+      }
+    }
+  }
+
+  /** تجهيز المفتوح، شراء القابل للشراء (ويُجهَّز فورًا)، ورفض المقفل بسبب واضح. */
+  _confirmSkin(entry) {
+    if (!entry) return;
+    if (entry.status === 'equipped') {
+      this._toast(SKIN_STRINGS_AR.equipped);
+      return;
+    }
+    if (entry.status === 'owned' && typeof this.save.selectSkin === 'function') {
+      const r = this.save.selectSkin(entry.id);
+      if (r.ok) {
+        this.audio.playSfx('unlock', { vol: 0.7 });
+        this._toast(SKIN_STRINGS_AR.equippedToast);
+      }
+      return;
+    }
+    if (entry.status === 'buyable' && typeof this.save.buySkin === 'function') {
+      const r = this.save.buySkin(entry.id);
+      if (r.ok) {
+        this.audio.playSfx('achievement', { vol: 0.7 });
+        this._toast(SKIN_STRINGS_AR.bought);
+      } else {
+        this.audio.playSfx('ui_error', { vol: 0.45 });
+        this._toast(SKIN_STRINGS_AR.needMotes);
+      }
+      return;
+    }
+    this.audio.playSfx('ui_error', { vol: 0.45 });
+    this._toast(entry.status === 'unaffordable'
+      ? `${SKIN_STRINGS_AR.needMotes} (${entry.cost} ${SKIN_STRINGS_AR.motesUnit})`
+      : entry.requirementAr);
+  }
+
+  _drawSkins(ctx) {
+    const rtl = isArabic(this.lang);
+    title(ctx, SKIN_STRINGS_AR.title, VW / 2, 30, { size: 21, sub: SKIN_STRINGS_AR.sub });
+    const entries = this._skinEntries();
+    this.skinSel = clamp(this.skinSel, 0, Math.max(0, entries.length - 1));
+    const sel = entries[this.skinSel];
+    // رصيد الجمرات في جهة البداية
+    text(ctx, `${SKIN_STRINGS_AR.balance}: ${this.save.progress?.motes ?? 0} ${SKIN_STRINGS_AR.motesUnit}`,
+      rtl ? VW - 24 : 24, 30, {
+        size: 11, align: rtl ? 'right' : 'left', color: UI.ember, weight: 700,
+      });
+
+    /* معاينة حية كبيرة للسكن المحدد قبل الاختيار (وقوف ثم جري بالتناوب) */
+    const pw = 196, px = rtl ? 24 : VW - 24 - pw, py = 76, ph = 210;
+    panel(ctx, px, py, pw, ph, {
+      r: 12, fill: 'rgba(7,10,19,0.78)',
+      border: sel?.equipped ? 'rgba(255,179,71,0.75)' : 'rgba(159,243,255,0.2)',
+      borderW: sel?.equipped ? 1.8 : 1,
+    });
+    if (sel) {
+      const stub = this._skinPreviewStub;
+      const cycle = this.t % 6;
+      if (cycle < 2.6) {
+        stub.state = 'idle'; stub.vx = 0; stub.vy = 0; stub.animPhase = 0;
+      } else if (cycle < 5) {
+        stub.state = 'run'; stub.vx = 132; stub.vy = 0;
+        stub.animPhase = (this.t * 1.7) % 1;
+      } else {
+        stub.state = 'jump'; stub.vx = 40; stub.vy = -260;
+        stub.stateTime = (cycle - 5) * 0.24;
+      }
+      stub.facing = rtl ? 1 : -1; // تنظر نحو شبكة السكنات
+      stub.ember01 = 0.85 + Math.sin(this.t * 1.8) * 0.1;
+      // أرضية المعاينة
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,179,71,0.35)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(px + 18, py + ph - 34);
+      ctx.lineTo(px + pw - 18, py + ph - 34);
+      ctx.stroke();
+      ctx.restore();
+      ctx.save();
+      ctx.translate(px + pw / 2, py + ph - 34 - 14 * 3.4);
+      ctx.scale(3.4, 3.4);
+      if (!sel.owned && sel.status !== 'buyable') ctx.globalAlpha *= 0.82;
+      drawCindra(ctx, stub, this.t, sel);
+      ctx.restore();
+      text(ctx, sel.nameAr, px + pw / 2, py + ph - 18, {
+        size: 12.5, align: 'center', color: '#fff6dd', weight: 700,
+      });
+    }
+
+    /* بطاقات السكنات: معاينة مصغرة مرسومة + الاسم + الحالة/الشرط */
+    entries.forEach((entry, i) => {
+      const r = this._skinCardRect(i);
+      const isSel = i === this.skinSel;
+      panel(ctx, r.x, r.y, r.w, r.h, {
+        r: 10,
+        fill: isSel ? 'rgba(28,34,58,0.94)' : 'rgba(7,10,19,0.72)',
+        border: entry.equipped ? 'rgba(255,179,71,0.9)'
+          : isSel ? 'rgba(255,214,140,0.8)' : 'rgba(159,243,255,0.14)',
+        borderW: isSel || entry.equipped ? 1.8 : 1,
+      });
+      const stub = this._skinCardStubs[i % this._skinCardStubs.length];
+      stub.state = isSel ? 'run' : 'idle';
+      stub.vx = isSel ? 90 : 0;
+      stub.animPhase = (this.t * 1.7 + i * 0.13) % 1;
+      stub.facing = rtl ? -1 : 1;
+      stub.ember01 = 0.8;
+      ctx.save();
+      ctx.beginPath(); ctx.rect(r.x + 2, r.y + 2, r.w - 4, r.h - 34); ctx.clip();
+      if (entry.status === 'locked' || entry.status === 'unaffordable') ctx.globalAlpha *= 0.5;
+      ctx.translate(r.x + r.w / 2, r.y + 44);
+      ctx.scale(1.6, 1.6);
+      drawCindra(ctx, stub, this.t + i * 0.7, entry);
+      ctx.restore();
+      if (entry.equipped) drawGlyph(ctx, 'check', r.x + r.w - 12, r.y + 12, 13, UI.good);
+      else if (entry.status === 'locked') drawGlyph(ctx, 'lock', r.x + 12, r.y + 12, 12, UI.faint, 0.85);
+      text(ctx, entry.nameAr, r.x + r.w / 2, r.y + r.h - 24, {
+        size: 9.5, align: 'center', color: isSel ? '#fff6dd' : UI.dim, weight: 700,
+      });
+      const statusText = entry.equipped ? SKIN_STRINGS_AR.equipped
+        : entry.status === 'owned' ? SKIN_STRINGS_AR.owned.split(' — ')[0]
+          : entry.requirementAr;
+      text(ctx, statusText, r.x + r.w / 2, r.y + r.h - 10, {
+        size: 8, align: 'center',
+        color: entry.equipped ? UI.good
+          : entry.status === 'buyable' ? UI.ember : UI.faint,
+        weight: 700,
+      });
+    });
+
+    if (sel) {
+      const side = sel.equipped ? SKIN_STRINGS_AR.equipped
+        : sel.status === 'owned' ? SKIN_STRINGS_AR.owned
+          : sel.status === 'buyable' ? `${sel.cost} ${SKIN_STRINGS_AR.motesUnit} · ${SKIN_STRINGS_AR.buyable}`
+            : sel.requirementAr;
+      this._detailStrip(ctx, sel.nameAr, sel.descAr, side);
+    }
+  }
+
   /* -------------------------------------------------------------- quests */
   _drawQuests(ctx) {
     title(ctx, this.L('quests'), VW / 2, 32, { size: 21, sub: this.L('questsSub') });
@@ -2226,6 +2470,7 @@ export class MenuScene {
     else if (this.screen === 'map') hint = this.L('mapHint');
     else if (this.screen === 'skills') hint = this.L('skillsHint');
     else if (this.screen === 'bestiary' || this.screen === 'inventory' || this.screen === 'quests') hint = this.L('gridHint');
+    else if (this.screen === 'skins') hint = SKIN_STRINGS_AR.hint;
     text(ctx, hint, VW / 2, VH - 12, { size: 8.5, align: 'center', color: UI.faint, letter: 1.2, weight: 600 });
   }
 }

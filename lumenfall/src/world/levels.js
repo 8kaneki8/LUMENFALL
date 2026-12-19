@@ -358,11 +358,13 @@ export const LEVELS = [
       { o: 'motes', x: 70, y: 15, step: 3, count: 6 },
 
       // --- secret 2: high bough
-      PLAT(92, 14, 3),
-      PLAT(96, 10, 3),
-      PLAT(100, 6, 3),
-      { o: 'cache', x: 100, y: 5 },
-      { o: 'motes', x: 96, y: 9, step: 1, count: 3 },
+      // درجات بفارق 3 بلاطات (أقصى قفزة ~3.1) حتى يكون المخبأ قابلًا
+      // للوصول في مرحلته نفسها دون قفزة مزدوجة لاحقة.
+      PLAT(92, 15, 3),
+      PLAT(96, 12, 3),
+      PLAT(100, 9, 3),
+      { o: 'cache', x: 100, y: 8 },
+      { o: 'motes', x: 96, y: 11, step: 1, count: 3 },
 
       // --- descent into the Warden's clearing
       CLEAR(104, 15, 4, 10),

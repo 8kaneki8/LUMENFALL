@@ -28,7 +28,7 @@ import {
 } from '../entities/enemies.js';
 import { recordSeen, recordKill } from '../entities/bestiary-data.js';
 import {
-  spawnBossForStage, BOSSES, REGION_BOSSES, spawnRegionBoss,
+  spawnBossForStage, BOSSES, REGION_BOSSES, spawnRegionBoss, drawBossMechanic,
 } from '../entities/bosses.js';
 import { computeDynamicDifficulty, scaleContactDamage, ABILITY_DEFS } from '../core/abilities.js';
 import { CONSUMABLES, CONSUMABLE_BY_SLOT, applyConsumable } from '../core/items.js';
@@ -43,6 +43,10 @@ import {
   normalizeEventState, rollDynamicEvent, tickDynamicEvents,
   completeDynamicEvent, EVENT_CHECK_INTERVAL_SEC,
 } from '../core/events.js';
+import { encountersForStage, encounterReward, canAccessEncounter, encounterAccess } from '../world/encounters.js';
+import { adaptiveDifficulty, pickHint, markHintSeen, recordPerformance, classifyRiskReward } from '../core/guidance.js';
+import { computeSynergies, applySynergiesToStats } from '../core/loadouts.js';
+import { getSkin } from '../core/skins.js';
 
 const VW = 640;
 const VH = 360;
@@ -177,6 +181,8 @@ export class PlayScene {
     this.eventClock = 0;       // عدّاد جلسة رتيب للأحداث الديناميكية
     this._eventCheckT = 0;
     this.eventFx = null;       // آثار الحدث النشط في العالم
+    this.encounters = [];      // مواقف مصممة يدويًا في المرحلة
+    this._hintClock = 0;
   }
 
   // Always read the current profile object; SaveManager.load() replaces it.
@@ -253,7 +259,7 @@ export class PlayScene {
     // Dynamic difficulty snapshot for this stage: settings difficulty
     // (0 story .. 3 nightmare) scaled by stage/power, mercy on deaths.
     const prog = this.save.progress;
-    this.difficulty = computeDynamicDifficulty({
+    this.difficulty = adaptiveDifficulty({
       difficulty: Number(this.settings.difficulty ?? 1),
       stageIndex: def.index,
       abilityCount: (prog.abilities || []).length,
@@ -262,7 +268,7 @@ export class PlayScene {
       deaths: prog.deaths || 0,
       secretsFound: Object.values(prog.secretsFound || {}).reduce((a, n) => a + (Number(n) || 0), 0),
       ngPlus: prog.ngPlus || 0,
-    });
+    }, prog.guidance);
 
     this.map = new TileMap(parsed.rows, { biome: def.biome });
     this.map.biome = def.biome;
@@ -286,6 +292,16 @@ export class PlayScene {
       abilities: this.save.progress.abilities.slice(),
       abilityLevels: { ...(this.save.progress.abilityLevels || {}) },
     });
+    // مظهر سيندرا المُجهَّز من القائمة — يُقرأ مرة عند بناء المرحلة
+    if (typeof this.save.syncSkinUnlocks === 'function') this.save.syncSkinUnlocks();
+    this._skinDef = (typeof this.save.selectedSkin === 'function')
+      ? this.save.selectedSkin()
+      : getSkin(this.save.progress.skins?.selected);
+    this.player.skin = this._skinDef;
+
+    // تركيبات القدرات (synergies) تصل لحساب القتال فعليًا
+    this.synergies = computeSynergies(this.save.progress.abilities || []);
+    if (this.player.abilityStats) applySynergiesToStats(this.player.abilityStats, this.synergies);
 
     // --- enemies: region stages are populated by bestiary species of the
     // region; authored stages keep their cast with light species variety.
@@ -545,6 +561,7 @@ export class PlayScene {
 
   _complete() {
     if (this.state === 'victory') return;
+    this._recordPerformance(true);
     this._questProgress({ type: 'clearStage', amount: 1 });
     this._wasCleared = this.save.progress.clearedStages.includes(this.def.id);
     this.state = 'victory';
@@ -907,6 +924,7 @@ export class PlayScene {
     this.state = 'dead';
     this.stateT = 0;
     this.deaths++;
+    this._recordPerformance(false);
     this.audio.playSfx('defeat', { vol: 0.8 });
     this.audio.setIntensity(0);
   }
@@ -993,6 +1011,8 @@ export class PlayScene {
     if (this.banner) { this.banner.t += rawDt; if (this.banner.t > this.banner.dur) this.banner = null; }
     if (this._wardCd > 0) this._wardCd -= rawDt;
     this._updateDynamicEvents(rawDt);
+    this._updateEncounters(rawDt);
+    this._updateGuidance(rawDt);
     if (this.slowFxT > 0) this.slowFxT -= rawDt;
     for (let i = this.fxLines.length - 1; i >= 0; i--) {
       this.fxLines[i].t += rawDt;
@@ -1550,6 +1570,11 @@ export class PlayScene {
     this.dialogue = null;
     this.eventFx = null;
     this._eventCheckT = 0;
+    this._hintClock = 0;
+    const doneEnc = this.save.progress.encountersDone || {};
+    this.encounters = encountersForStage(def.id).map((e) => ({
+      ...e, state: doneEnc[e.id] ? 'done' : 'idle', waveIdx: 0, waveT: 0, alive: [], hinted: false,
+    }));
     // شخصيات المرحلة قرب نقطة البداية/حفظ، على الأرض عند مستوى الظهور.
     const spawn = parsed.spawns.player;
     this.npcs = npcsForStage(def.id).map((npcDef) => {
@@ -1699,6 +1724,124 @@ export class PlayScene {
     ctx.restore();
   }
 
+
+  _recordPerformance(cleared) {
+    try {
+      const g = recordPerformance(this.save.progress.guidance, {
+        cleared, deaths: this.deaths, damageTaken: this.stageDamage,
+        timeSec: this.stageTime, kills: this.kills.total,
+      });
+      if (typeof this.save.setGuidance === 'function') this.save.setGuidance(g);
+      else this.save.progress.guidance = g;
+    } catch { /* الإرشاد لا يكسر اللعب أبدًا */ }
+  }
+
+  _updateGuidance(dt) {
+    if (this.state !== 'play' || !this.player || this.player.dead || this.dialogue || this.banner) return;
+    this._hintClock += dt;
+    if (this._hintClock < 25) return;
+    this._hintClock = 0;
+    const hint = pickHint({
+      stageIndex: this.def.index, hpFrac: this.player.maxHp ? this.player.hp / this.player.maxHp : 1,
+      emberFrac: this.player.maxEmber ? this.player.ember / this.player.maxEmber : 1,
+      bossActive: !!this.boss, deaths: this.deaths,
+      abilities: this.save.progress.abilities || [],
+    }, this.save.progress.guidance);
+    if (hint?.textAr) {
+      this.banner = { text: hint.textAr, t: 0, dur: 3.2 };
+      const g = markHintSeen(this.save.progress.guidance, hint.id);
+      if (typeof this.save.setGuidance === 'function') this.save.setGuidance(g);
+    }
+  }
+
+  _finishEncounter(enc) {
+    enc.state = 'done';
+    const prog = this.save.progress;
+    prog.encountersDone = { ...(prog.encountersDone || {}), [enc.id]: true };
+    const r = encounterReward(enc, { firstClear: true, ngPlus: prog.ngPlus || 0 });
+    this._grantReward({ motes: r.motes, xp: r.xp, items: r.itemId ? { [r.itemId]: r.itemCount || 1 } : {} });
+    if (r.heal && this.player) this.player.hp = Math.min(this.player.maxHp, this.player.hp + r.heal);
+    this.banner = { text: `أنجزت: ${enc.nameAr} · ${r.labelAr || ''}`, t: 0, dur: 3 };
+    this.audio.playSfx('achievement', { vol: 0.7 });
+    if (typeof this.save.save === 'function') this.save.save();
+  }
+
+  _updateEncounters(dt) {
+    if (this.state !== 'play' || !this.player || this.player.dead) return;
+    const p = this.player;
+    for (const enc of this.encounters || []) {
+      if (enc.state === 'done') continue;
+      const near = Math.hypot(p.x - enc.anchorPx.x, p.y - enc.anchorPx.y) < (enc.trigger?.radiusTiles || 4) * TILE;
+      if (enc.state === 'idle') {
+        if (!near) continue;
+        if (enc.type === 'secret' && !canAccessEncounter(enc, this.save.progress)) {
+          if (!enc.hinted) {
+            enc.hinted = true;
+            const acc = encounterAccess(enc, this.save.progress);
+            this.banner = { text: `${enc.nameAr}: يتطلب ${(acc.missingAr || []).join('، ')}`, t: 0, dur: 3 };
+          }
+          continue;
+        }
+        enc.state = 'active'; enc.waveIdx = 0; enc.waveT = 0; enc.alive = [];
+        this.banner = { text: enc.announceAr || enc.nameAr, t: 0, dur: 3, big: enc.type === 'combat' };
+        this.audio.playSfx(enc.type === 'combat' ? 'boss_roar' : 'secret', { vol: 0.6 });
+      }
+      if (enc.state !== 'active') continue;
+      if (enc.type === 'combat') {
+        enc.waveT += dt;
+        while (enc.waveIdx < (enc.waves || []).length && enc.waveT >= (enc.waves[enc.waveIdx].delaySec || 0)) {
+          for (const sp of enc.waves[enc.waveIdx].spawns || []) {
+            const foe = spawnEnemies([{ kind: sp.kind, x: sp.px.x, y: sp.px.y }], this.difficulty?.enemyHp || 1)[0];
+            if (foe) { this._tuneEnemy(foe); if (sp.elite) { foe.hp = Math.round(foe.hp * 1.6); foe.maxHp = foe.hp; } this.enemies.push(foe); enc.alive.push(foe); }
+          }
+          enc.waveIdx++;
+        }
+        if (enc.waveIdx >= (enc.waves || []).length && enc.alive.every((e) => e.dead || e.hp <= 0)) this._finishEncounter(enc);
+      } else if (enc.type === 'secret') {
+        const c = enc.secret?.cachePx;
+        if (c && Math.hypot(p.x - c.x, p.y - c.y) < 30) this._finishEncounter(enc);
+      } else if (enc.type === 'platform') {
+        for (const hz of enc.hazards || []) {
+          if (Math.abs(p.x - hz.px.x) < (hz.w || TILE) / 2 && Math.abs(p.y - hz.px.y) < (hz.h || TILE) / 2
+              && p.iframes <= 0 && !p.invuln && typeof p.hurt === 'function') p.hurt(1, hz.px.x, this);
+        }
+        const sw = (enc.switches || [])[0];
+        const target = sw ? sw.px : enc.anchorPx;
+        if (Math.hypot(p.x - target.x, p.y - target.y) < 34 && this.input.justPressed('INTERACT')) this._finishEncounter(enc);
+        else if (!sw && p.x > enc.anchorPx.x + 6 * TILE) this._finishEncounter(enc);
+      }
+    }
+  }
+
+  _drawEncounters(ctx) {
+    for (const enc of this.encounters || []) {
+      if (enc.state === 'done') continue;
+      if (!this.cam.isVisible(enc.anchorPx.x - 80, enc.anchorPx.y - 80, 160, 160, 60)) continue;
+      ctx.save();
+      for (const pl of enc.platforms || []) {
+        ctx.fillStyle = 'rgba(255,217,154,0.75)';
+        ctx.fillRect(pl.px.x - (pl.px.w || TILE) / 2, pl.px.y - 3, pl.px.w || TILE, 6);
+      }
+      for (const hz of enc.hazards || []) {
+        ctx.fillStyle = 'rgba(255,90,110,0.5)';
+        ctx.fillRect(hz.px.x - (hz.w || TILE) / 2, hz.px.y - (hz.h || TILE) / 2, hz.w || TILE, hz.h || TILE);
+      }
+      for (const g of enc.gates || []) {
+        if (enc.state === 'active' && enc.type === 'combat') {
+          ctx.fillStyle = 'rgba(160,120,255,0.45)';
+          ctx.fillRect(g.px.x - 4, g.px.y - TILE * 1.5, 8, TILE * 3);
+        }
+      }
+      const pulse = 1 + Math.sin(this.t * 4) * 0.15;
+      ctx.fillStyle = enc.type === 'secret' ? '#b8a7ff' : enc.type === 'combat' ? '#ff8a7a' : '#ffd79a';
+      ctx.beginPath(); ctx.arc(enc.anchorPx.x, enc.anchorPx.y - 26, 5 * pulse, 0, TAU); ctx.fill();
+      ctx.restore();
+      text(ctx, enc.nameAr, enc.anchorPx.x, enc.anchorPx.y - 40, {
+        size: 9, align: 'center', color: UI.text, weight: 700, shadow: 3,
+      });
+    }
+  }
+
   _updateDynamicEvents(dt) {
     if (this.state !== 'play' || !this.player || this.player.dead) return;
     this.eventClock += dt;
@@ -1822,14 +1965,27 @@ export class PlayScene {
     const K = this.def.bossId ? BOSSES[this.def.bossId] : REGION_BOSSES[this.regionBossId];
     if (!K) { this.bossSpawned = false; return; }
     const tx = trigger.x + 120;
-    const col = Math.floor(tx / TILE);
-    const groundY = this.map.surfaceY(col, Math.max(0, Math.floor(trigger.y / TILE) - 3));
     const pad = K.arenaPad;
     const arena = {
       left: clamp(tx - pad, 40, this.map.pxW - 40),
       right: clamp(tx + pad, 40, this.map.pxW - 40),
-      groundY,
+      groundY: null,
     };
+    // Arena floor = the dominant surface across the arena, not the one
+    // column under the spawn point: a platform there used to leave a
+    // flying boss hovering far above the floor the player fights on.
+    const fromCy = Math.max(0, Math.floor(trigger.y / TILE) - 3);
+    const floorVotes = new Map();
+    for (let x = arena.left; x <= arena.right; x += TILE) {
+      const gy = this.map.surfaceY(Math.floor(x / TILE), fromCy);
+      floorVotes.set(gy, (floorVotes.get(gy) || 0) + 1);
+    }
+    let groundY = this.map.surfaceY(Math.floor(tx / TILE), fromCy);
+    let bestVotes = 0;
+    for (const [gy, votes] of floorVotes) {
+      if (votes > bestVotes) { bestVotes = votes; groundY = gy; }
+    }
+    arena.groundY = groundY;
     const by = K.grounded ? groundY - K.h / 2 : groundY - 92;
     const bossInfo = {
       x: tx, y: by, arena,
@@ -2054,8 +2210,9 @@ export class PlayScene {
     if (this.boss) this._drawBoss(ctx);
     this.shots.draw(ctx, cam, this.t);
     this._drawFx(ctx);
+    this._drawEncounters(ctx);
     this._drawNpcs(ctx);
-    Art.drawCindra(ctx, this.player, this.t);
+    Art.drawCindra(ctx, this.player, this.t, this._skinDef);
     this.particles.draw(ctx, cam);
     for (const d of this.damageNumbers) {
       const a = clamp01(1 - d.t / d.dur);
@@ -2193,7 +2350,7 @@ export class PlayScene {
 
   _drawBoss(ctx) {
     const b = this.boss;
-    if (!b.regionBoss) { Art.drawBoss(ctx, b, this.t); return; }
+    if (!b.regionBoss) { Art.drawBoss(ctx, b, this.t); drawBossMechanic(ctx, b, this.t); return; }
     // Region guardian: legendary species body, enlarged, with an aura ring.
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
@@ -2223,6 +2380,7 @@ export class PlayScene {
     ctx.translate(-b.x, -b.y);
     drawBestiaryEnemy(ctx, b, this.t);
     ctx.restore();
+    drawBossMechanic(ctx, b, this.t);
   }
 
   /** Ability fx: rings, lightning/grapple lines, strike telegraphs. */

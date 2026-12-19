@@ -27,7 +27,7 @@
 
 import { clamp, sign, approach } from '../core/util.js';
 import {
-  getSpecies, pickSpecies, scaleSpeciesStats, isSpeciesId,
+  getSpecies, pickSpecies, scaleSpeciesStats, isSpeciesId, ENEMY_BEHAVIOR_AR,
 } from './bestiary-data.js';
 import {
   drawEnemy as drawBaseEnemy, glow, fillEllipse, fillRR, strokeRR, limb, withAlpha,
@@ -35,6 +35,7 @@ import {
 
 export {
   getSpecies, listSpecies, pickSpecies, SPECIES_COUNT, REGIONS, CLASSES,
+  ENEMY_BEHAVIOR_AR, ENEMY_SIGNATURE_IDS,
 } from './bestiary-data.js';
 
 const GRAVITY = 1350;
@@ -224,7 +225,11 @@ export class Enemy {
     world.particles.emit('explode', this.x, this.y, { count: 14, color: this.K.deathColor });
     world.particles.emit('ember', this.x, this.y, { count: 10 });
     world.audio.playSfx('explode', { vol: 0.45, pitch: 1.05 + this.seed * 0.2, throttle: 50 });
-    if (this.species) this._speciesOnDeath(world);
+    if (this.species) {
+      this.signatureHazards = [];
+      this._sigEnd(999);
+      this._speciesOnDeath(world);
+    }
     if (world.onEnemyKilled) world.onEnemyKilled(this);
   }
 
@@ -545,6 +550,23 @@ export class Enemy {
     this.orbitAngle = sp.params.phase * Math.PI * 2;
     this._regenAcc = 0;
     this._summons = [];
+    // ---- class signature (ENEMY_BEHAVIOR_AR): one learnable behaviour
+    // per class, layered over the species movement/attack/defence.
+    // Public fields for renderer/UI/tests: signatureId, signatureAr,
+    // telegraphAr (set while telegraphing), classSig {phase,t,dur,...},
+    // signatureHazards (mage rune mines), exposed (punish window).
+    this.signatureId = sp.signatureId;
+    this.signatureAr = sp.signatureAr;
+    this.classBehavior = sp.classBehavior;
+    this.telegraphAr = null;
+    this.exposed = false;
+    this.signatureHazards = [];
+    this._sigPhaseBreaks = 0;      // miniboss: thresholds already roared
+    this.classSig = {
+      id: sp.signatureId, phase: 'idle', t: 0, dur: 0,
+      cd: 1.4 + sp.params.phase * 1.1, dir: 1, x: 0, y: 0, vx: 0, vy: 0,
+      parried: false, fired: false,
+    };
   }
 
   /** Draw via the procedural bestiary renderer (falls back to art.js). */
@@ -598,6 +620,23 @@ export class Enemy {
       return { blocked: true };
     }
     if (this.wardUp) return clang();
+    // Elite signature: duelist parry. A frontal bolt during the raised-
+    // guard telegraph is negated and answered with a riposte lunge;
+    // pierce/dash/nova and shots from behind pass straight through.
+    if (sp.classId === 'elite' && this.classSig.phase === 'telegraph'
+        && !opts.pierce && (opts.source === 'bolt' || opts.source == null)
+        && opts.kb != null && sign(opts.kb) === -this.facing) {
+      this.classSig.parried = true;
+      this.classSig.t = Math.min(this.classSig.t, 0.12);
+      this.hurtFlash = 0.6;
+      this.aggro = 1;
+      world.audio.playSfx('gate', { vol: 0.45, pitch: 1.7, throttle: 90 });
+      world.particles.emit('spark', this.x + this.facing * 12, this.y - 4, {
+        count: 12, dir: this.facing > 0 ? 0 : Math.PI, spread: 0.7, speedScale: 1.1,
+      });
+      this._sigFloat(world, 'صُدّت! الردّ قادم');
+      return { blocked: true };
+    }
     // Bulwark template: frontal shield, same counter-play as armour.
     if (sp.behavior === 'bulwark' && !opts.pierce && opts.kb != null
         && sign(opts.kb) === -this.facing) return clang('gate');
@@ -639,6 +678,11 @@ export class Enemy {
       dmg = Math.max(1, Math.ceil(dmg / 2));
       opts = { ...opts, kb: (opts.kb ?? -this.facing * 90) * 0.12 };
     }
+    // Heavy signature: while braced for the stomp it barely budges
+    // (damage still lands in full — the counter is jumping the wave).
+    if (sp.classId === 'heavy' && this.classSig.phase === 'telegraph') {
+      opts = { ...opts, kb: (opts.kb ?? -this.facing * 90) * 0.08 };
+    }
     // Undying: survive the killing blow once, at 30% hp.
     if (sp.defense === 'undying' && !this.revived && this.hp - dmg <= 0) {
       this.revived = true;
@@ -655,6 +699,12 @@ export class Enemy {
 
   _speciesHurtPost(world) {
     const sp = this.species;
+    // Miniboss signature: crossing 66% / 33% queues the phase-break
+    // roar for the next think tick (never mid-hurt, so it telegraphs).
+    if (!this.dead && sp.classId === 'miniboss') {
+      const want = this.hp <= this.maxHp * 0.33 ? 2 : this.hp <= this.maxHp * 0.66 ? 1 : 0;
+      if (want > this._sigPhaseBreaks) this.classSig.cd = 0;
+    }
     if (!this.dead && sp.defense === 'enrage' && !this.enraged
         && this.hp <= this.maxHp * sp.params.enrageAt) {
       this.enraged = true;
@@ -722,7 +772,8 @@ export class Enemy {
     }
 
     // Windup (telegraph) holds position, then the strike lands.
-    if (this.windup) {
+    // Class-signature windups (kind "sig:*") are driven below instead.
+    if (this.windup && !String(this.windup.kind).startsWith('sig:')) {
       this.state = 'windup';
       this._hold(dt, world);
       this.windup.t -= dt;
@@ -734,8 +785,423 @@ export class Enemy {
       return;
     }
 
+    // Class signature layer: hazards tick even while it is idle; an
+    // active signature owns the body (move + attack) until it recovers.
+    this._tickSignatureHazards(dt, world, p);
+    if (this._thinkClassSignature(dt, world, p, dist, engaged, speedMul)) return;
+
     this._speciesMove(dt, world, p, dist, engaged, speedMul);
     if (engaged && !this.dead) this._speciesAttack(dt, world, p, dist);
+  }
+
+  /* ------------------------------------------------- class signatures ==
+   * One signature per class (ENEMY_BEHAVIOR_AR). Shared contract:
+   * telegraph (fixed duration, Arabic label + particles + windup field
+   * for the renderer) -> strike -> exposed recover. Signature damage is
+   * capped (projectiles/hazards 1, lunges use the tuned this.dmg), and
+   * cooldowns are long enough that the species' own attack stays primary.
+   * Returns true while the signature owns the body this tick.
+   */
+
+  _sigFloat(world, text) {
+    if (Array.isArray(world.floatTexts)) {
+      world.floatTexts.push({ x: this.x, y: this.y - this.h / 2 - 16, text, t: 0, color: '#ffe9a8' });
+    }
+  }
+
+  _sigStart(phase, dur, world, p) {
+    const sig = this.classSig;
+    sig.phase = phase;
+    sig.t = dur;
+    sig.dur = dur;
+    // Aim is locked at telegraph start: the strike never re-aims, so
+    // moving after the tell always works.
+    if (phase === 'telegraph') {
+      sig.dir = p ? (sign(p.x - this.x) || this.facing) : this.facing;
+      sig.x = p ? p.x : this.x;
+      sig.y = p ? p.y : this.y;
+      sig.parried = false;
+    }
+    sig.fired = false;
+    this.exposed = false;
+    if (phase === 'telegraph') {
+      this.state = 'windup';
+      this.telegraphAr = this.classBehavior.telegraphAr;
+      // Reuse the renderer's windup field (lean-back + beam-style line
+      // for the ranged lane) without hijacking the species attack.
+      this.windup = { kind: `sig:${this.signatureId}`, t: dur, dur, dir: sig.dir, labelAr: this.signatureAr };
+      this._sigFloat(world, this.signatureAr);
+      world.audio.playSfx('warn', { vol: 0.3, pitch: 1.1, throttle: 220 });
+      world.particles.emit('spark', this.x, this.y - this.h * 0.4, {
+        count: 8, color: this.species.palette.glow, speedScale: 0.6,
+      });
+    }
+  }
+
+  _sigEnd(cd) {
+    const sig = this.classSig;
+    sig.phase = 'idle';
+    sig.t = 0;
+    sig.cd = cd;
+    this.telegraphAr = null;
+    this.exposed = false;
+    this.hidden = false;
+    if (this.windup && String(this.windup.kind).startsWith('sig:')) this.windup = null;
+    // Never chain straight into the species attack after a signature.
+    this.atkCd = Math.max(this.atkCd, 0.35);
+  }
+
+  _sigRecover(dur, cd) {
+    const sig = this.classSig;
+    sig.phase = 'recover';
+    sig.t = dur;
+    sig.dur = dur;
+    sig.cd = cd;
+    this.telegraphAr = null;
+    this.exposed = true;
+    this.state = 'recover';
+    if (this.windup && String(this.windup.kind).startsWith('sig:')) this.windup = null;
+  }
+
+  _tickSignatureHazards(dt, world, p) {
+    if (!this.signatureHazards.length) return;
+    for (let i = this.signatureHazards.length - 1; i >= 0; i--) {
+      const hz = this.signatureHazards[i];
+      hz.t -= dt;
+      if (Math.random() < dt * 14) {
+        world.particles.emit(this.species.particle, hz.x, hz.y, { count: 1, speedScale: 0.4, color: this.species.palette.glow });
+      }
+      if (hz.t > 0) continue;
+      this.signatureHazards.splice(i, 1);
+      world.particles.emit('explode', hz.x, hz.y, { count: 18, color: this.species.palette.glow });
+      world.audio.playSfx('explode', { vol: 0.4, pitch: 1.2, throttle: 90 });
+      if (p && !p.dead && Math.hypot(p.x - hz.x, p.y - hz.y) < hz.r) {
+        world.hurtPlayer(1, sign(p.x - hz.x) || 1);
+      }
+    }
+  }
+
+  _thinkClassSignature(dt, world, p, dist, engaged, speedMul) {
+    const sp = this.species;
+    const sig = this.classSig;
+    if (sig.phase === 'idle' && sig.cd > 0) sig.cd -= dt;
+    if (sig.phase === 'idle') {
+      if (!engaged || this.burrowState === 'buried' || this.phased || sig.cd > 0) return false;
+      return this._sigMaybeStart(dt, world, p, dist);
+    }
+
+    // Active signature: count down, keep the windup mirror in sync.
+    sig.t -= dt;
+    if (this.windup && String(this.windup.kind).startsWith('sig:')) this.windup.t = Math.max(0, sig.t);
+    const chase = this.K.chaseSpeed * speedMul;
+    const done = sig.t <= 0;
+
+    switch (sp.classId) {
+      case 'normal': { // pack lunge: telegraph -> straight lunge -> pant
+        if (sig.phase === 'telegraph') {
+          this.state = 'windup'; this.facing = sig.dir;
+          this._hold(dt, world);
+          if (Math.random() < dt * 12) world.particles.emit('dust', this.x - sig.dir * 8, this.y + this.h * 0.4, { count: 2 });
+          if (done) { this._sigStart('active', 0.42, world, p); this.vx = sig.dir * Math.max(215, chase * 2.1); if (!sp.aerial && this.onGround) this.vy = -150; }
+        } else if (sig.phase === 'active') {
+          this.state = 'attack';
+          if (sp.aerial) this._fly(dt, world, sig.dir * Math.max(215, chase * 2.1), clamp((sig.y - this.y) * 2.4, -90, 90));
+          else this._walk(dt, world, sig.dir * Math.max(215, chase * 2.1));
+          if (done) this._sigRecover(0.65, 3.1);
+        } else { this._hold(dt, world); if (done) this._sigEnd(sig.cd); }
+        return true;
+      }
+      case 'elite': { // duelist parry -> riposte (only if parried) / exposed
+        if (sig.phase === 'telegraph') {
+          this.state = 'guard';
+          if (sp.aerial) this._fly(dt, world, 0, Math.sin(world.time * 3 + this.seed * 6) * 10);
+          else this._walk(dt, world, 0);
+          if (Math.random() < dt * 8) world.particles.emit('spark', this.x + this.facing * 12, this.y - 4, { count: 1, color: sp.palette.glow });
+          if (done) {
+            if (sig.parried) {
+              this._sigStart('active', 0.34, world, p);
+              sig.dir = this.facing;
+              this.vx = sig.dir * 300;
+              world.audio.playSfx('dash', { vol: 0.4, pitch: 1.25, throttle: 120 });
+            } else this._sigRecover(0.55, 3.6);
+          }
+        } else if (sig.phase === 'active') {
+          this.state = 'attack';
+          if (sp.aerial) this._fly(dt, world, sig.dir * 300, clamp(((p ? p.y : this.y) - this.y) * 3, -140, 140));
+          else this._walk(dt, world, sig.dir * 300);
+          if (!sig.fired && p && dist < 44) { sig.fired = true; world.hurtPlayer(Math.min(2, this.dmg), sig.dir); }
+          if (done) this._sigRecover(0.5, 3.6);
+        } else { this._hold(dt, world); if (done) this._sigEnd(sig.cd); }
+        return true;
+      }
+      case 'flyer': { // barrel roll sideways, then swoop at the old spot
+        if (sig.phase === 'telegraph') {
+          this.state = 'windup';
+          this._fly(dt, world, 0, -26);
+          if (done) {
+            this._sigStart('active', 0.38, world, p);
+            sig.vx = -sig.dir * Math.max(190, chase * 1.9);
+            sig.vy = -120;
+            this.vx = sig.vx;
+            this.vy = sig.vy;
+            world.audio.playSfx('wings', { vol: 0.4, pitch: 1.35, throttle: 120 });
+          }
+        } else if (sig.phase === 'active') {
+          this.state = 'attack';
+          const k = clamp(1 - sig.t / sig.dur, 0, 1);
+          // Roll out, then curve back toward where the player stood.
+          const tx = sig.x, ty = sig.y - 6;
+          const vx = sig.vx * (1 - k) + clamp((tx - this.x) * 3.4, -280, 280) * k;
+          const vy = sig.vy * (1 - k) + clamp((ty - this.y) * 3.4, -220, 220) * k;
+          this._fly(dt, world, vx, vy);
+          if (Math.random() < dt * 16) world.particles.emit(sp.particle, this.x, this.y, { count: 1, speedScale: 0.5 });
+          if (done) this._sigRecover(0.6, 3.4);
+        } else { // slow climb back up: the punish window
+          this._fly(dt, world, sig.dir * chase * 0.35, -46);
+          if (done) this._sigEnd(sig.cd);
+        }
+        return true;
+      }
+      case 'ranged': { // marked lane (attack-triggered) / retreat hop
+        if (sig.phase === 'telegraph') {
+          this.state = 'windup'; this.facing = sig.dir;
+          this._hold(dt, world);
+          if (done) {
+            // Fire the species' own projectile attack down the marked
+            // lane: aim locked to where the player stood at the tell.
+            if (p && !p.dead) this._fireProjectileAttack(world, { x: sig.x, y: sig.y }, sig.dir);
+            this.atkCd = sp.stats.cooldown * (this.enraged ? 0.7 : 1);
+            this._sigRecover(0.4, 0.8);
+          }
+        } else if (sig.phase === 'active') { // retreat hop away from player
+          this.state = 'chase';
+          if (sp.aerial) this._fly(dt, world, -sig.dir * Math.max(170, chase * 1.8), -70);
+          else this._walk(dt, world, -sig.dir * Math.max(150, chase * 1.7));
+          if (done) this._sigRecover(0.35, 2.6);
+        } else { this._hold(dt, world); if (done) this._sigEnd(sig.cd); }
+        return true;
+      }
+      case 'heavy': { // brace -> ground stomp waves -> exposed
+        if (sig.phase === 'telegraph') {
+          this.state = 'windup';
+          this._walk(dt, world, 0);
+          if (Math.random() < dt * 10) world.particles.emit('dust', this.x + (Math.random() - 0.5) * 44, this.y + this.h * 0.45, { count: 2, speedScale: 0.6 });
+          if (done) {
+            this.state = 'attack';
+            world.cam?.addTrauma?.(0.45);
+            world.audio.playSfx('gate', { vol: 0.55, pitch: 0.6, throttle: 150 });
+            world.particles.emit('dust', this.x, this.y + this.h * 0.45, { count: 22, speedScale: 1.25 });
+            if (world.shots) {
+              for (const s of [-1, 1]) {
+                world.shots.spawn({
+                  kind: 'wave', x: this.x + s * 16, y: this.y + this.h * 0.34,
+                  vx: s * 235, vy: 0, r: 9, damage: 1, friendly: false,
+                  color: sp.palette.glow, life: 1.05, scale: 1.2,
+                });
+              }
+            }
+            if (p && dist < 54 && p.onGround) world.hurtPlayer(1, sign(p.x - this.x) || sig.dir);
+            this._sigRecover(0.8, 4.4);
+          }
+        } else { this._hold(dt, world); if (done) this._sigEnd(sig.cd); }
+        return true;
+      }
+      case 'stealth': { // vanish -> reappear behind -> backstab -> exposed
+        if (sig.phase === 'telegraph') {
+          // First half: fade out here. Second half: eyes glint behind you.
+          this.state = 'windup';
+          this.hidden = true;
+          if (!sig.fired && sig.t <= sig.dur * 0.45 && p) {
+            sig.fired = true;
+            world.particles.emit('shadow', this.x, this.y, { count: 14, color: sp.palette.glow });
+            const behind = -(p.facing || 1);
+            this.x = clamp(p.x + behind * 34, this.patrol.left - 260, this.patrol.right + 260);
+            if (sp.aerial) this.y = p.y - 8;
+            this.facing = sign(p.x - this.x) || 1;
+            sig.dir = this.facing;
+            this.vx = 0; this.vy = 0;
+            world.particles.emit('spark', this.x, this.y - 6, { count: 6, color: '#ff5a8a' });
+            world.audio.playSfx('dash', { vol: 0.28, pitch: 1.6, throttle: 150 });
+          }
+          this._hold(dt, world);
+          if (done) {
+            this.hidden = false;
+            this._sigStart('active', 0.3, world, p);
+            sig.dir = this.facing;
+            this.vx = sig.dir * 285;
+            world.audio.playSfx('dash', { vol: 0.38, pitch: 1.4, throttle: 120 });
+          }
+        } else if (sig.phase === 'active') {
+          this.state = 'attack';
+          if (sp.aerial) this._fly(dt, world, sig.dir * 285, clamp(((p ? p.y : this.y) - this.y) * 3, -130, 130));
+          else this._walk(dt, world, sig.dir * 285);
+          if (!sig.fired && p && dist < 42) { sig.fired = true; world.hurtPlayer(Math.min(2, this.dmg), sig.dir); }
+          if (done) this._sigRecover(0.7, 4.0);
+        } else { this._hold(dt, world); if (done) this._sigEnd(sig.cd); }
+        return true;
+      }
+      case 'mage': { // channel -> two rune mines -> recover
+        if (sig.phase === 'telegraph') {
+          this.state = 'windup';
+          this._hold(dt, world);
+          if (Math.random() < dt * 14) world.particles.emit(sp.particle, this.x, this.y - this.h * 0.3, { count: 2, color: sp.palette.glow });
+          if (done && p) {
+            const ahead = clamp((p.vx || 0) * 0.55, -72, 72);
+            const gy = p.y + (p.h ? p.h * 0.32 : 10);
+            this.signatureHazards.push(
+              { kind: 'rune_mine', x: p.x, y: gy, r: 46, t: 1.05, dur: 1.05 },
+              { kind: 'rune_mine', x: p.x + ahead + (ahead === 0 ? sig.dir * 58 : 0), y: gy, r: 46, t: 1.25, dur: 1.25 },
+            );
+            world.audio.playSfx('bolt', { vol: 0.4, pitch: 0.8, throttle: 150 });
+            this._sigRecover(0.55, 4.8);
+          } else if (done) this._sigRecover(0.4, 3.0);
+        } else { this._hold(dt, world); if (done) this._sigEnd(sig.cd); }
+        return true;
+      }
+      case 'miniboss': { // phase-break roar: wave + summons
+        if (sig.phase === 'telegraph') {
+          this.state = 'windup';
+          this._hold(dt, world);
+          if (Math.random() < dt * 12) world.particles.emit(sp.particle, this.x, this.y - this.h * 0.35, { count: 2, color: sp.palette.glow });
+          if (done) {
+            this._sigPhaseBreaks += 1;
+            this.state = 'attack';
+            world.cam?.addTrauma?.(0.6);
+            world.audio.playSfx('boss_roar', { vol: 0.6, pitch: 1.15, throttle: 200 });
+            world.particles.emit('nova', this.x, this.y, { count: 26, color: sp.palette.glow });
+            if (world.shots) {
+              for (const s of [-1, 1]) {
+                world.shots.spawn({
+                  kind: 'wave', x: this.x + s * 18, y: this.y + this.h * 0.34,
+                  vx: s * 255, vy: 0, r: 10, damage: 1, friendly: false,
+                  color: sp.palette.glow, life: 1.1, scale: 1.25,
+                });
+              }
+            }
+            if (Array.isArray(world.enemies)) {
+              this._summons = this._summons.filter((m) => m && !m.dead);
+              const count = Math.min(2, Math.max(0, 3 - this._summons.length));
+              for (let i = 0; i < count; i++) {
+                const minionSpecies = pickSpecies({
+                  region: sp.region, classId: 'normal',
+                  level: Math.max(1, this.level - 2),
+                  seed: (this.uid * 104729 + this._sigPhaseBreaks * 131 + i * 17) >>> 0,
+                });
+                if (!minionSpecies) continue;
+                const m = spawnBestiaryEnemy(minionSpecies.id,
+                  this.x + (i === 0 ? -42 : 42), this.y - 6, {
+                    level: Math.max(1, this.level - 2), patrol: this.patrol,
+                    seed: (this.seed + 0.23 * (i + 1)) % 1,
+                  });
+                if (!m) continue;
+                m.aggro = 1;
+                m.summonedBy = this.uid;
+                this._summons.push(m);
+                world.enemies.push(m);
+                world.particles.emit('shadow', m.x, m.y, { count: 10, color: sp.palette.glow });
+              }
+            }
+            this._sigRecover(0.7, 2.2);
+          }
+        } else { this._hold(dt, world); if (done) this._sigEnd(sig.cd); }
+        return true;
+      }
+      case 'legendary': { // void rifts -> orbs + swap to a rift -> exposed
+        if (sig.phase === 'telegraph') {
+          this.state = 'windup';
+          this._hold(dt, world);
+          if (Math.random() < dt * 16) {
+            for (const s of [-1, 1]) {
+              world.particles.emit('shadow', sig.x + s * 86, sig.y - 18, { count: 1, color: sp.palette.glow });
+            }
+          }
+          if (done && p) {
+            const rifts = [sig.x - 86, sig.x + 86];
+            if (world.shots) {
+              for (const rx of rifts) {
+                const dx = p.x - rx, dy = (p.y - 4) - (sig.y - 18);
+                const dl = Math.hypot(dx, dy) || 1;
+                world.shots.spawn({
+                  kind: 'orb', x: rx, y: sig.y - 18,
+                  vx: (dx / dl) * 175, vy: (dy / dl) * 175, r: 6, damage: 1,
+                  friendly: false, color: sp.palette.glow, life: 2.8, scale: 1.05,
+                });
+                world.particles.emit('shadow', rx, sig.y - 18, { count: 10, color: sp.palette.glow });
+              }
+            }
+            // Swap to the rift farther from the player, then stand exposed.
+            const dest = Math.abs(rifts[0] - p.x) > Math.abs(rifts[1] - p.x) ? rifts[0] : rifts[1];
+            world.particles.emit('shadow', this.x, this.y, { count: 14, color: sp.palette.glow });
+            this.x = clamp(dest, this.patrol.left - 280, this.patrol.right + 280);
+            if (sp.aerial) this.y = sig.y - 26;
+            this.vx = 0; this.vy = 0;
+            this.facing = sign(p.x - this.x) || this.facing;
+            world.audio.playSfx('dash', { vol: 0.42, pitch: 0.9, throttle: 150 });
+            this._sigRecover(0.75, 5.2);
+          } else if (done) this._sigRecover(0.5, 3.4);
+        } else { this._hold(dt, world); if (done) this._sigEnd(sig.cd); }
+        return true;
+      }
+      default:
+        return false;
+    }
+  }
+
+  /** Start conditions per class; returns true if the signature began. */
+  _sigMaybeStart(dt, world, p, dist) {
+    void dt;
+    const sp = this.species;
+    const sig = this.classSig;
+    const retry = () => { sig.cd = 0.25; return false; };
+    switch (sp.classId) {
+      case 'normal':
+        if (dist < 46 || dist > 190) return retry();
+        this._sigStart('telegraph', 0.38, world, p);
+        return true;
+      case 'elite':
+        if (dist > 230) return retry();
+        this._sigStart('telegraph', 0.55, world, p);
+        return true;
+      case 'flyer':
+        if (dist > 210) return retry();
+        this._sigStart('telegraph', 0.34, world, p);
+        return true;
+      case 'ranged':
+        // Lane telegraph is attack-triggered (see _speciesAttack); the
+        // idle signature is the retreat hop when the player closes in.
+        if (dist > 82) return retry();
+        this._sigStart('telegraph', 0.3, world, p);
+        sig.phase = 'active'; // hop is its own tell; no extra windup
+        sig.t = 0.36; sig.dur = 0.36;
+        this.telegraphAr = this.classBehavior.telegraphAr;
+        if (!sp.aerial && this.onGround) this.vy = -235;
+        world.particles.emit('dust', this.x, this.y + this.h * 0.4, { count: 8 });
+        return true;
+      case 'heavy':
+        if (dist > 150) return retry();
+        this._sigStart('telegraph', 0.6, world, p);
+        return true;
+      case 'stealth':
+        if (dist < 54 || dist > 250) return retry();
+        this._sigStart('telegraph', 0.85, world, p);
+        return true;
+      case 'mage':
+        if (dist > 265 || this.signatureHazards.length) return retry();
+        this._sigStart('telegraph', 0.65, world, p);
+        return true;
+      case 'miniboss': {
+        const want = this.hp <= this.maxHp * 0.33 ? 2 : this.hp <= this.maxHp * 0.66 ? 1 : 0;
+        if (want <= this._sigPhaseBreaks) { sig.cd = 0.4; return false; }
+        this._sigStart('telegraph', 0.8, world, p);
+        return true;
+      }
+      case 'legendary':
+        if (dist > 280) return retry();
+        this._sigStart('telegraph', 0.75, world, p);
+        return true;
+      default:
+        return false;
+    }
   }
 
   _hold(dt, world) {
@@ -1090,6 +1556,12 @@ export class Enemy {
       case 'homing':
       case 'trap':
         if (dist <= range && dist > 26) {
+          // Ranged signature: every shot is preceded by a marked lane.
+          if (sp.classId === 'ranged' && this.classSig.phase === 'idle') {
+            this._sigStart('telegraph', 0.42, world, p);
+            this.atkCd = sp.stats.cooldown * (this.enraged ? 0.7 : 1);
+            return;
+          }
           this._fireProjectileAttack(world, p, dir);
           this.atkCd = sp.stats.cooldown * (this.enraged ? 0.7 : 1);
         }
@@ -1350,7 +1822,80 @@ export function drawBestiaryEnemy(ctx, e, t) {
     ctx.restore();
   }
 
+  // Class-signature telegraphs: Arabic label + closing ring while the
+  // tell runs, a dashed lane for ranged, rune circles for mage mines,
+  // and a pale broken ring while the foe stands exposed afterwards.
+  if (e.classSig && e.classSig.phase === 'telegraph') {
+    const k = clamp(1 - e.classSig.t / Math.max(0.01, e.classSig.dur), 0, 1);
+    ctx.save();
+    ctx.strokeStyle = withAlpha(P.glow, 0.45 + 0.45 * k);
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.ellipse(0, e.h * 0.42, (e.w * 0.9) * (1.25 - 0.45 * k), 7 * (1.25 - 0.45 * k), 0, 0, Math.PI * 2);
+    ctx.stroke();
+    if (e.signatureId === 'marked_lane_reposition') {
+      ctx.setLineDash([6, 5]);
+      ctx.strokeStyle = withAlpha('#ff5a6e', 0.75);
+      ctx.beginPath();
+      ctx.moveTo(0, -2);
+      ctx.lineTo(e.classSig.x - e.x, e.classSig.y - 4 - e.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (e.signatureId === 'void_rifts') {
+      for (const side of [-1, 1]) {
+        ctx.strokeStyle = withAlpha(P.glow, 0.8);
+        ctx.beginPath();
+        ctx.ellipse(e.classSig.x + side * 86 - e.x, e.classSig.y - 18 - e.y, 7, 15, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+    ctx.fillStyle = withAlpha('#ffe9a8', 0.95);
+    ctx.font = 'bold 11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(e.signatureAr || '', 0, -e.h * 0.72 - 8);
+    ctx.restore();
+  }
+  if (e.exposed) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,233,168,0.65)';
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([4, 5]);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, e.w * 0.72, e.h * 0.68, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (Array.isArray(e.signatureHazards)) {
+    for (const hz of e.signatureHazards) {
+      const k = clamp(1 - hz.t / Math.max(0.01, hz.dur || 1), 0, 1);
+      ctx.save();
+      ctx.strokeStyle = withAlpha(P.glow, 0.55 + 0.4 * k);
+      ctx.fillStyle = withAlpha(P.glow, 0.08 + 0.14 * k);
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.ellipse(hz.x - e.x, hz.y - e.y, hz.r * 0.82, hz.r * 0.3, 0, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      ctx.beginPath();
+      ctx.ellipse(hz.x - e.x, hz.y - e.y, hz.r * 0.82 * k, hz.r * 0.3 * k, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
   glow(ctx, 0, 0, 26 * s, e.enraged ? '#ff5a3c' : P.glow, 0.3 + e.aggro * 0.22);
+
+  // Ground shadow under aerial species: anchors them in the world and
+  // telegraphs dives (it sharpens as they drop).
+  if (sp.aerial && !buried) {
+    ctx.save();
+    ctx.globalAlpha = 0.26;
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    ctx.ellipse(0, e.h * 0.85, e.w * 0.55, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 
   if (buried) {
     // Dirt mound with two eyes peeking out.
@@ -1383,6 +1928,14 @@ export function drawBestiaryEnemy(ctx, e, t) {
 
   const drawBody = BODY_DRAW[sp.body] || BODY_DRAW.blob;
   drawBody(ctx, e, t, P);
+  // Rim light along the upper silhouette, tinted by the region glow.
+  ctx.save();
+  ctx.strokeStyle = withAlpha(P.glow, 0.4);
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.ellipse(0, -1, e.w * 0.42 / s, e.h * 0.46 / s, 0, Math.PI * 1.12, Math.PI * 1.68);
+  ctx.stroke();
+  ctx.restore();
 
   // Class ornaments.
   if (sp.classId === 'elite' || sp.classId === 'miniboss' || sp.classId === 'legendary') {

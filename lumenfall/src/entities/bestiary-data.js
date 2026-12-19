@@ -46,7 +46,7 @@ export const SLOTS_PER_CELL = 4;
  */
 export const REGIONS = [
   { id: 'forest',  nameAr: 'الغابة المنسية',      element: 'nature', elementAr: 'الطبيعة',  levelBand: [1, 6],
-    palette: { body: '#1d3325', dark: '#0f2018', accent: '#4d9169', glow: '#79e3ae', eye: '#ffe9a8' },
+    palette: { body: '#274434', dark: '#12241b', accent: '#5cab7d', glow: '#79e3ae', eye: '#ffe9a8' },
     epithets: ['الغابة المنسية', 'الجذور الصامتة', 'الضباب الأخضر', 'الأشجار العتيقة', 'الطحلب العميق', 'الأغصان الميتة'],
     particle: 'petal', alertSound: 'wings' },
   { id: 'ash',     nameAr: 'وادي الرماد',         element: 'fire',   elementAr: 'النار',    levelBand: [3, 9],
@@ -58,11 +58,11 @@ export const REGIONS = [
     epithets: ['المناجم الجوفاء', 'الأعماق المعدنية', 'الصدأ', 'الأنفاق الضيقة', 'الخام الأسود', 'الأقبية'],
     particle: 'dust', alertSound: 'gate' },
   { id: 'crimson', nameAr: 'الأرض القرمزية',      element: 'blood',  elementAr: 'الدم',     levelBand: [9, 15],
-    palette: { body: '#3d1620', dark: '#240c13', accent: '#c92a42', glow: '#ff5a6e', eye: '#ffd1d1' },
+    palette: { body: '#4d1d2a', dark: '#2b0f18', accent: '#e03a52', glow: '#ff5a6e', eye: '#ffd1d1' },
     epithets: ['الأرض القرمزية', 'الدم الجاف', 'الشفق الأحمر', 'الجروح القديمة', 'العقيق', 'الرمال الحمراء'],
     particle: 'ash', alertSound: 'boss_roar' },
   { id: 'sunken',  nameAr: 'المملكة الغارقة',     element: 'water',  elementAr: 'الماء',    levelBand: [12, 18], watery: true,
-    palette: { body: '#14303f', dark: '#0a1e29', accent: '#3fa9d8', glow: '#9ff3ff', eye: '#ffe9a8' },
+    palette: { body: '#1b3f52', dark: '#0e2836', accent: '#4fbce8', glow: '#9ff3ff', eye: '#ffe9a8' },
     epithets: ['المملكة الغارقة', 'الأعماق الزرقاء', 'المرجان الميت', 'المدّ الأسود', 'اللؤلؤ المكسور', 'التيارات الباردة'],
     particle: 'bubble', alertSound: 'splash' },
   { id: 'frozen',  nameAr: 'الكاتدرائية المتجمدة', element: 'ice',   elementAr: 'الجليد',   levelBand: [15, 21],
@@ -70,19 +70,19 @@ export const REGIONS = [
     epithets: ['الكاتدرائية المتجمدة', 'الصقيع', 'الزجاج الأزرق', 'الأجراس الباردة', 'الثلج الأبدي', 'العاصفة الصامتة'],
     particle: 'ash', alertSound: 'gate' },
   { id: 'library', nameAr: 'المكتبة الملعونة',    element: 'arcane', elementAr: 'الحبر والسحر', levelBand: [18, 24],
-    palette: { body: '#2e2440', dark: '#1a1428', accent: '#8f6fd8', glow: '#c9a6ff', eye: '#ffd79a' },
+    palette: { body: '#3a2e52', dark: '#201a33', accent: '#a37fe8', glow: '#c9a6ff', eye: '#ffd79a' },
     epithets: ['المكتبة الملعونة', 'الحبر الأسود', 'الصفحات المحترقة', 'الهوامش', 'المخطوطات', 'الصمت المكتوب'],
     particle: 'note', alertSound: 'ui_move' },
   { id: 'shadow',  nameAr: 'عالم الظل',           element: 'shadow', elementAr: 'الظل',     levelBand: [21, 27],
-    palette: { body: '#1d1430', dark: '#0d0819', accent: '#5a3a8f', glow: '#b07aff', eye: '#ff5a8a' },
+    palette: { body: '#2a1e45', dark: '#140d26', accent: '#7a52b8', glow: '#b07aff', eye: '#ff5a8a' },
     epithets: ['عالم الظل', 'العتمة', 'المرايا السوداء', 'الليل الطويل', 'الفراغ البارد', 'الظلال المزدوجة'],
     particle: 'shadow', alertSound: 'boss_roar' },
   { id: 'castle',  nameAr: 'القلعة القديمة',      element: 'steel',  elementAr: 'الفولاذ',  levelBand: [24, 30],
-    palette: { body: '#2c2f3a', dark: '#171a21', accent: '#8a94b8', glow: '#c3cbe4', eye: '#ffd79a' },
+    palette: { body: '#383d4d', dark: '#1e222c', accent: '#a3aecf', glow: '#c3cbe4', eye: '#ffd79a' },
     epithets: ['القلعة القديمة', 'الأسوار المنهارة', 'العرش الخالي', 'السيوف الصدئة', 'الأبراج الصامتة', 'الخندق الجاف'],
     particle: 'dust', alertSound: 'gate' },
   { id: 'abyss',   nameAr: 'الأعماق السحيقة',     element: 'void',   elementAr: 'الفراغ',   levelBand: [27, 33], watery: true,
-    palette: { body: '#141024', dark: '#08060f', accent: '#3a2f6b', glow: '#9ff3ff', eye: '#c9a6ff' },
+    palette: { body: '#201838', dark: '#0d0a1c', accent: '#54448f', glow: '#9ff3ff', eye: '#c9a6ff' },
     epithets: ['الأعماق السحيقة', 'الهاوية', 'النجوم الغارقة', 'الصمت السحيق', 'التيه', 'الظلام الأول'],
     particle: 'shadow', alertSound: 'boss_roar' },
   { id: 'gardens', nameAr: 'الحدائق الضائعة',     element: 'bloom',  elementAr: 'الزهر',    levelBand: [30, 36],
@@ -261,6 +261,72 @@ export const CLASSES = [
     bodies: ['humanoid', 'serpent', 'construct', 'winged'] },
 ];
 export const CLASS_BY_ID = Object.fromEntries(CLASSES.map((c) => [c.id, c]));
+
+/* ======================================================== class signatures
+ * One learnable signature per class, layered over the species' own
+ * movement/attack/defence in entities/enemies.js (_thinkClassSignature).
+ * This table is the single source of truth for the signature id and for
+ * every Arabic string the bestiary / hints / telegraphs need:
+ *   nameAr       signature name
+ *   behaviorAr   what the class actually does in update()
+ *   telegraphAr  the readable warning shown before it strikes
+ *   weaknessAr   the behavioural weak point (not the elemental one)
+ *   counterAr    the intended counter-play
+ * Telegraph durations never shrink with difficulty/NG+; only the tuned
+ * damage/speed already on the enemy apply, so the tell stays fair.
+ */
+const _sig = (classId, signatureId, nameAr, behaviorAr, telegraphAr, weaknessAr, counterAr) => Object.freeze({
+  classId, signatureId, nameAr, behaviorAr, telegraphAr, weaknessAr, counterAr,
+});
+export const ENEMY_BEHAVIOR_AR = Object.freeze({
+  normal: _sig('normal', 'pack_lunge', 'وثبة القطيع',
+    'يتردد لحظة وهو يخدش الأرض، ثم يثب في خط مستقيم نحو مكانك، وبعدها يلهث مكشوفًا قبل أن يستعيد توازنه.',
+    'يخفض رأسه ويخدش الأرض ويثبت اتجاهه: الوثبة قادمة في هذا الخط.',
+    'خط الوثبة ثابت لا ينحني، وفترة اللهاث بعدها لا يستطيع فيها الهجوم.',
+    'تحرّك جانبًا أو اقفز فوق خط الوثبة، ثم اضربه أثناء لهاثه.'),
+  elite: _sig('elite', 'duelist_parry', 'صدّ المبارز',
+    'يرفع سلاحه في وضع صدّ قصير؛ إن ضربته بطلقة من الأمام صدّها وردّ عليك باندفاعة مضادة، وإن انتظرت انكشف بعد خفضه.',
+    'لمعة على سلاحه المرفوع تعني أن الصدّ جاهز والردّ المضاد ينتظر طلقتك.',
+    'الصدّ أمامي فقط ولحظي؛ ظهره مكشوف، وبعد خفضه يقف مكشوفًا لحظة.',
+    'لا تطلق من الأمام أثناء اللمعة: اندفع عبره أو اصبر حتى يخفض سلاحه ثم اضرب.'),
+  flyer: _sig('flyer', 'barrel_roll_swoop', 'لفّة وانقضاض',
+    'يفرش جناحيه ثم يتدحرج جانبيًا في الهواء مبتعدًا عن خط نيرانك، وينقضّ بعدها نحو المكان الذي كنت فيه.',
+    'فرش الجناحين وتوقّف الرفرفة لحظة يسبقان اللفّة الجانبية.',
+    'انقضاضه يستهدف مكانك القديم، وبعد مروره يحتاج وقتًا ليصعد مجددًا.',
+    'غيّر مكانك بعد اللفّة ولا تقف حيث كنت؛ اضربه وهو يصعد ببطء.'),
+  ranged: _sig('ranged', 'marked_lane_reposition', 'خط مصوّب وانسحاب',
+    'يرسم خط تصويب واضح قبل كل طلقة قبل أن يطلقها، وإن اقتربت منه قفز متراجعًا ليستعيد مسافته بدل إطلاق النار.',
+    'الخط المتقطع من سلاحه إليك يعني أن الطلقة ستسلك هذا المسار بالضبط.',
+    'لا يستطيع تغيير اتجاه الطلقة بعد رسم الخط، وقفزة انسحابه متوقعة الاتجاه.',
+    'اخرج من الخط قبل الإطلاق، واقترب لتجبره على الانسحاب بدل إطلاق النار.'),
+  heavy: _sig('heavy', 'brace_stomp', 'تثبيت ودكّ الأرض',
+    'يثبّت قدميه ويصبح شبه ثابت لا يهتز من الضربات، ثم يدكّ الأرض بموجتين على الجانبين ويقف بعدهما مكشوفًا.',
+    'حلقة متسعة حول قدميه ورفع ذراعيه يعلنان دكّة الأرض القادمة.',
+    'الموجتان تسريان على الأرض فقط، وبعد الدكّة يبقى مكشوفًا ولا يهاجم.',
+    'اقفز فوق الموجة أو ابتعد عن الأرض، ثم عاقبه في فترة انكشافه.'),
+  stealth: _sig('stealth', 'vanish_backstab', 'اختفاء وطعنة ظهر',
+    'يذوب في الظل ويظهر خلف ظهرك، تلمع عيناه لحظة قبل أن يطعن، ثم ينكشف تمامًا بعد الطعنة.',
+    'وميض عينين خلفك وصوت خافت يعنيان أن الطعنة بعد لحظة قصيرة.',
+    'مكان ظهوره خلفك دائمًا، وبعد الطعنة لا يستطيع الاختفاء فورًا.',
+    'استدر أو اندفع فور رؤية الوميض، واضربه وهو مكشوف بعد الطعنة.'),
+  mage: _sig('mage', 'rune_mines', 'ألغام رونية',
+    'يرسم دائرتين رونيّتين عند قدميك وأمام خطوتك القادمة، تنفجران بعد مهلة قصيرة، فيجبرك على تغيير مسارك.',
+    'الدائرة الرونية النابضة على الأرض ستنفجر حين يكتمل نبضها.',
+    'الألغام ثابتة ومحدودة العدد، ومهلة انفجارها ثابتة لا تتسارع.',
+    'غادر الدائرتين قبل اكتمال النبض؛ لا تقف في المكان الذي تتجه إليه عادة.'),
+  miniboss: _sig('miniboss', 'phase_break_roar', 'زئير كسر الطور',
+    'عند ثلثي صحته وثلثها يزأر مطلقًا موجة صدمة ويستدعي تابعين، ثم يقاتل بإيقاع أسرع قليلًا دون أن تقصر تحذيراته.',
+    'يقف ويرفع رأسه ويجمع أنفاسه: الزئير والموجة والاستدعاء قادمون معًا.',
+    'أثناء جمع أنفاسه لا يتحرك، وتابعاه محدودان؛ كسر الطور يحدث مرتين فقط.',
+    'ابتعد عن موجة الزئير أو اقفزها، ونظّف التابعين قبل العودة إليه.'),
+  legendary: _sig('legendary', 'void_rifts', 'شقوق الفراغ',
+    'يفتح شقّين على جانبيك يطلقان مقذوفين بعد مهلة، ثم ينتقل هو نفسه إلى أحد الشقّين ويقف مكشوفًا لحظة.',
+    'شقّان متوهجان على الجانبين يعلنان المقذوفين ومكان انتقاله المحتمل.',
+    'الشقّان ثابتان، ومكان انتقاله أحدهما، وبعده يقف مكشوفًا قبل أن يتحرك.',
+    'لا تقف بين الشقّين في خط واحد؛ راقب أيّهما يشتد توهجه واضربه بعد انتقاله.'),
+});
+/** Signature ids in class order (normal … legendary). */
+export const ENEMY_SIGNATURE_IDS = CLASSES.map((c) => ENEMY_BEHAVIOR_AR[c.id].signatureId);
 
 export const SPECIES_COUNT = REGIONS.length * CLASSES.length * SLOTS_PER_CELL; // 432
 
@@ -480,8 +546,11 @@ function _buildSpecies(index) {
   _ensureNames(index);
   const nameAr = _names[index];
 
+  const classBehavior = ENEMY_BEHAVIOR_AR[cls.id];
   const descAr = `${nameAr} وحشٌ من فئة ${cls.nameAr} يسكن ${region.nameAr} ويحمل عنصر ${region.elementAr}. `
-    + `${behavior.descAr} ${attack.descAr} ${defense.descAr} نقطة ضعفه: ${weakness.textAr}`;
+    + `${behavior.descAr} ${attack.descAr} ${defense.descAr} `
+    + `توقيعه «${classBehavior.nameAr}»: ${classBehavior.behaviorAr} `
+    + `نقطة ضعفه: ${weakness.textAr} ${classBehavior.weaknessAr}`;
 
   return Object.freeze({
     id: speciesIdForIndex(index),
@@ -495,6 +564,12 @@ function _buildSpecies(index) {
     elementAr: region.elementAr,
     classId: cls.id,
     classAr: cls.nameAr,
+    // Class signature (see ENEMY_BEHAVIOR_AR): id + Arabic strings for
+    // the bestiary / hints, mirrored on the live Enemy for telegraphs.
+    signatureId: classBehavior.signatureId,
+    signatureAr: classBehavior.nameAr,
+    classBehavior,
+    counterAr: classBehavior.counterAr,
     tier: cls.tier,
     behavior: behavior.id,
     behaviorAr: behavior.nameAr,
@@ -734,6 +809,14 @@ export function bestiaryEntry(progress, speciesId, opts = {}) {
     firstSeenAt: discovered ? clean.seen[species.id] : null,
     displayNameAr: reveal ? species.nameAr : '؟؟؟',
     displayDescAr: reveal ? species.descAr : 'لم يُكتشف هذا الوحش بعد. قابله في موطنه لتسجيله هنا.',
+    // Class-signature strings for bestiary/hint panels (masked until seen).
+    behavior: reveal ? species.classBehavior : null,
+    displayBehaviorAr: reveal
+      ? `«${species.classBehavior.nameAr}»: ${species.classBehavior.behaviorAr} ${species.classBehavior.telegraphAr}`
+      : 'سلوكه لم يُرصد بعد.',
+    displayWeaknessAr: reveal
+      ? `${species.weakness.textAr} ${species.classBehavior.weaknessAr} ${species.classBehavior.counterAr}`
+      : 'نقطة ضعفه لم تُرصد بعد.',
   };
 }
 
