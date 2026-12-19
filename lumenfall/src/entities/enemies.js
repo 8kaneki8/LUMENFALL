@@ -248,7 +248,7 @@ export class Enemy {
     this.deadTime = 0;
     this._alerted = false;
     if (this.species) {
-      this.dmg = this.K.dmg;
+      this.dmg = this.tunedDmg ?? this.K.dmg;
       this._initSpeciesState();
     }
   }
@@ -677,6 +677,7 @@ export class Enemy {
         child.w = Math.max(10, Math.round(child.w * 0.72));
         child.h = Math.max(10, Math.round(child.h * 0.72));
         child.aggro = 1;
+        if (typeof world._tuneEnemy === 'function') world._tuneEnemy(child);
         child.vx = (i === 0 ? -1 : 1) * 130;
         child.vy = -190;
         world.enemies.push(child);

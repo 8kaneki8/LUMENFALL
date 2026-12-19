@@ -18,6 +18,7 @@ import { clamp } from './util.js';
 export const ACTIONS = [
   'LEFT', 'RIGHT', 'UP', 'DOWN',
   'JUMP', 'ATTACK', 'DASH', 'SPECIAL', 'INTERACT',
+  'ITEM1', 'ITEM2', 'ITEM3', 'ITEM4',
   'PAUSE', 'CONFIRM', 'CANCEL', 'MAP',
 ];
 
@@ -32,6 +33,7 @@ export const DEFAULT_BINDINGS = {
   DASH: ['KeyK', 'KeyC', 'ShiftLeft'],
   SPECIAL: ['KeyL', 'KeyV'],
   INTERACT: ['KeyE', 'KeyF'],
+  ITEM1: ['Digit1'], ITEM2: ['Digit2'], ITEM3: ['Digit3'], ITEM4: ['Digit4'],
   PAUSE: ['Escape', 'KeyP'],
   CONFIRM: ['Enter', 'Space', 'KeyZ'],
   CANCEL: ['Escape', 'Backspace'],

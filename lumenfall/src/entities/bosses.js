@@ -16,6 +16,7 @@
 
 import { clamp, sign, approach } from '../core/util.js';
 import { getSpecies } from './bestiary-data.js';
+import { scaleContactDamage } from '../core/abilities.js';
 
 const GRAVITY = 1350;
 const MAX_FALL = 620;
@@ -129,10 +130,11 @@ export class Boss {
     const hpScale = Number(def.hpScale) > 0 ? Number(def.hpScale) : 1;
     this.maxHp = Math.max(1, Math.round(K.hp * hpScale));
     this.hp = this.maxHp;
-    // Dynamic-difficulty damage scaling: heavy hits only, so contact stays fair.
+    // Dynamic-difficulty damage scaling: same capped curve as ordinary
+    // contact damage (story softer, nightmare heavier, never lethal spikes).
     const dmgScale = Number(def.dmgScale) > 0 ? Number(def.dmgScale) : 1;
-    this.contactDmg = K.contactDmg + (dmgScale >= 1.45 && K.contactDmg >= 2 ? 1 : 0);
-    this.chargeDmg = (K.chargeDmg || 1) + (dmgScale >= 1.45 ? 1 : 0);
+    this.contactDmg = scaleContactDamage(K.contactDmg, dmgScale);
+    this.chargeDmg = scaleContactDamage(K.chargeDmg || 1, dmgScale);
 
     this.x = def.x;
     this.y = def.y;

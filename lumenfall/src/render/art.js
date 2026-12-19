@@ -197,6 +197,25 @@ export function drawTile(ctx, ch, px, py, S, biome, variant, t) {
       }
       break;
     }
+    case 'F': {
+      // جدار وهمي: حجر كالعادة مع شقّ خفيف يلمّح للسر.
+      ctx.fillStyle = P.body;
+      ctx.fillRect(px, py, S, S);
+      ctx.fillStyle = P.body2;
+      ctx.fillRect(px + S * 0.12, py + S * 0.45, S * 0.76, S * 0.5);
+      ctx.fillStyle = P.top;
+      ctx.fillRect(px, py, S, S * 0.22);
+      ctx.fillStyle = P.top2;
+      ctx.fillRect(px, py, S, S * 0.09);
+      ctx.strokeStyle = withAlpha(P.edge, 0.35);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px + S * 0.3, py + S * 0.25);
+      ctx.lineTo(px + S * 0.5, py + S * 0.55);
+      ctx.lineTo(px + S * 0.42, py + S * 0.85);
+      ctx.stroke();
+      break;
+    }
     case 'X': {
       // Reinforced / block wall variant: darker with metal banding.
       ctx.fillStyle = P.body2;

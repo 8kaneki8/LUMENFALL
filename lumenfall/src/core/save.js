@@ -12,7 +12,7 @@ import {
 } from './abilities.js';
 
 export const SAVE_KEY = 'lumenfall.profile';
-export const SAVE_VERSION = 4;
+export const SAVE_VERSION = 5; // v5: عناصر استهلاكية + New Game Plus (ترحيل آمن من v4 بالدمج)
 export const PROFILE_FORMAT = 'lumenfall-profile';
 
 /** Legacy English names for the original five; Arabic is canonical for all. */
@@ -112,7 +112,7 @@ export function makeDefaultProfile() {
       skillPointsEarned: 0,         // مجموع ما مُنح تاريخيًا (يمنع التكرار)
       level: 1,
       xp: 0,
-      inventory: { items: {}, capacity: 40 },  // items: itemId -> count
+      inventory: { items: { ember_flask: 2, lumen_vial: 1, ward_tonic: 1, swift_elixir: 1 }, capacity: 99 },
       equipment: { weapon: null, armor: null, trinket: null },
       relics: [],                   // relic ids
       quests: {},                   // questId -> {status, progress, updatedAt}
@@ -122,6 +122,10 @@ export function makeDefaultProfile() {
       bestiaryProgress: { seen: {}, kills: {} },
       discoveredAreas: [],          // area/stage ids
       fastTravel: { unlocked: [], last: null },
+      // --- v5: New Game Plus + حزمة عناصر بداية تُمنح مرة واحدة
+      ngPlus: 0,              // عدد دورات NG+ المبدوءة
+      gameCompleted: false,   // أُنهيت آخر مرحلة مرة على الأقل
+      starterItemsGranted: true, // الحزمة موجودة في المخزون الافتراضي أعلاه
     },
     achievements: {},
     stats: {
@@ -239,7 +243,7 @@ export function sanitizeProfile(data) {
   p.xp = Math.round(clampNum(p.xp, 0, 1000000, 0));
 
   p.inventory = isObj(p.inventory) ? p.inventory : { items: {}, capacity: 40 };
-  p.inventory.capacity = Math.round(clampNum(p.inventory.capacity, 1, 999, 40));
+  p.inventory.capacity = Math.max(99, Math.round(clampNum(p.inventory.capacity, 1, 999, 99)));
   p.inventory.items = isObj(p.inventory.items) ? p.inventory.items : {};
   for (const [id, n] of Object.entries(p.inventory.items)) {
     const count = Math.floor(Number(n));
@@ -280,6 +284,17 @@ export function sanitizeProfile(data) {
   p.fastTravel.unlocked = cleanIdList(p.fastTravel.unlocked);
   if (typeof p.fastTravel.last !== 'string' ||
       !p.fastTravel.unlocked.includes(p.fastTravel.last)) p.fastTravel.last = null;
+  p.ngPlus = Math.round(clampNum(p.ngPlus, 0, 99, 0));
+  p.gameCompleted = p.gameCompleted === true ||
+    (Array.isArray(p.clearedStages) && p.clearedStages.includes('broken-empire-4'));
+  // حزمة بداية العناصر الاستهلاكية: تُمنح مرة واحدة فقط (حفظ قديم أو جديد).
+  if (p.starterItemsGranted !== true) {
+    p.starterItemsGranted = true;
+    const starter = { ember_flask: 2, lumen_vial: 1, ward_tonic: 1, swift_elixir: 1 };
+    for (const [id, n] of Object.entries(starter)) {
+      p.inventory.items[id] = Math.min(9999, (p.inventory.items[id] || 0) + n);
+    }
+  }
   if (data.settings) {
     data.settings.difficulty = Math.round(clampNum(data.settings.difficulty, 0, 3, 1));
   }
@@ -546,6 +561,39 @@ export class SaveManager {
       (typeof itemId === 'string' && itemId) ? itemId : null;
     this.queueSave();
     return true;
+  }
+
+  /* ------------------------------------------------ New Game Plus */
+  markGameCompleted() {
+    if (!this.data.progress.gameCompleted) {
+      this.data.progress.gameCompleted = true;
+      this.queueSave();
+    }
+    return true;
+  }
+
+  /**
+   * بدء دورة NG+: تصفير تقدم المراحل فقط، مع الاحتفاظ بالقدرات والمهارات
+   * والمستوى والحقيبة والمعدات والآثار والموسوعة والإنجازات. الصعوبة الأعلى
+   * تأتي من ngPlus داخل computeDynamicDifficulty. يرجع رقم الدورة أو 0
+   * إن لم تُنهَ اللعبة بعد.
+   */
+  startNewGamePlus() {
+    const p = this.data.progress;
+    if (!p.gameCompleted) return 0;
+    p.ngPlus = Math.min(99, (p.ngPlus || 0) + 1);
+    p.clearedStages = [];
+    p.unlockedStages = 1;
+    p.checkpoint = null;
+    p.lastStageIndex = 0;
+    p.secretsFound = {};
+    p.quests = {};
+    p.fastTravel = { unlocked: [], last: null };
+    // مكافأة بداية الدورة: قارورتا شفاء وقارورة نور.
+    this.addItem('ember_flask', 2);
+    this.addItem('lumen_vial', 1);
+    this.queueSave();
+    return p.ngPlus;
   }
 
   addRelic(relicId) {

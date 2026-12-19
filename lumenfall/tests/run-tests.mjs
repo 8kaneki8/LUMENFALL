@@ -30,6 +30,9 @@ import * as abilitiesModule from '../src/core/abilities.js';
 import * as regionsModule from '../src/world/regions.js';
 import * as bestiaryModule from '../src/entities/bestiary-data.js';
 import { t, hasArabic, STAGE_AR } from '../src/core/i18n.js';
+import { CONSUMABLES, CONSUMABLE_BY_SLOT, canUseConsumable, applyConsumable } from '../src/core/items.js';
+import { scaleContactDamage } from '../src/core/abilities.js';
+import { sanitizeProfile } from '../src/core/save.js';
 
 /* ------------------------------------------------------------- harness */
 let passed = 0, failed = 0;
@@ -190,7 +193,7 @@ save.clearCheckpoint();
 ok(!save.hasContinue(), 'clearCheckpoint disables Continue');
 // Ascendant is the meta-achievement.
 ok(ACHIEVEMENTS.some((a) => a.id === 'ascendant'), 'ascendant is defined');
-eq(ACTIONS.length, 13, 'expected 13 logical actions');
+eq(ACTIONS.length, 17, 'expected 17 logical actions (13 + 4 consumable slots)');
 
 /* ========================================================= input tests */
 G('input · bindings, edges, buffering, nav');
@@ -1215,6 +1218,194 @@ G('integration · weather, fast travel, quests in play');
   playW._syncQuests();
   ok(!!saveW.progress.quests.main, 'quests written to save');
   ok(!!saveW.progress.quests.bestiary, 'bestiary quest written to save');
+}
+
+
+G('consumables · definitions, effects, hotbar use');
+{
+  eq(CONSUMABLES.length, 4, 'four consumable types');
+  ok(CONSUMABLES.every((c) => hasArabic(c.nameAr) && hasArabic(c.descAr)), 'consumables have Arabic names/descriptions');
+  eq(DEFAULT_BINDINGS.ITEM1[0], 'Digit1', 'ITEM1 bound to Digit1');
+  eq(DEFAULT_BINDINGS.ITEM4[0], 'Digit4', 'ITEM4 bound to Digit4');
+  eq(CONSUMABLE_BY_SLOT[1].id, 'ember_flask', 'slot 1 is the heal flask');
+
+  const pl = new Player({ x: 0, y: 0 }, { abilities: ['bolt'] });
+  pl.hp = 2;
+  ok(canUseConsumable(pl, 'ember_flask'), 'flask usable while hurt');
+  const r1 = applyConsumable(pl, 'ember_flask');
+  ok(r1.ok && pl.hp === 4, 'flask heals 2 hearts');
+  pl.hp = pl.maxHp;
+  ok(!canUseConsumable(pl, 'ember_flask'), 'flask not usable at full hp');
+  ok(!applyConsumable(pl, 'ember_flask').ok, 'flask refused at full hp (not consumed)');
+  pl.ember01 = 0.2;
+  ok(applyConsumable(pl, 'lumen_vial').ok && pl.ember01 > 0.79, 'vial restores ember energy');
+  ok(applyConsumable(pl, 'ward_tonic').ok && pl.tonicShield === 2, 'ward tonic grants 2 shields');
+  const hpBefore = pl.hp;
+  pl.hurt(2, 1, null);
+  eq(pl.hp, hpBefore, 'ward shields absorb a 2-damage hit');
+  eq(pl.tonicShield, 0, 'ward shields spent absorbing');
+  ok(applyConsumable(pl, 'swift_elixir').ok && pl.swiftT === 12, 'swift elixir starts 12s buff');
+  ok(!canUseConsumable(pl, 'swift_elixir'), 'swift elixir not stackable while active');
+
+  // Starter pack granted once via sanitize (migration), never twice.
+  const saveC = new SaveManager({ storage: 'memory' });
+  saveC.load();
+  eq(saveC.itemCount('ember_flask'), 2, 'starter pack: 2 flasks');
+  eq(saveC.itemCount('lumen_vial'), 1, 'starter pack: 1 vial');
+  const again = sanitizeProfile(JSON.parse(JSON.stringify(saveC.data)));
+  eq(again.progress.inventory.items.ember_flask, 2, 'starter pack not re-granted on re-sanitize');
+
+  // Hotbar use through PlayScene consumes exactly one and refuses at full hp.
+  const playC = new PlayScene(makeGame(saveC));
+  playC.enter({ index: 0, checkpoint: -1 });
+  playC.state = 'play';
+  ok(!playC.useConsumable(1), 'hotbar flask refused at full hp');
+  eq(saveC.itemCount('ember_flask'), 2, 'refused flask not consumed');
+  playC.player.hp = 1;
+  ok(playC.useConsumable(1), 'hotbar flask used while hurt');
+  eq(playC.player.hp, 3, 'hotbar flask healed in play');
+  eq(saveC.itemCount('ember_flask'), 1, 'hotbar flask consumed exactly one');
+  noThrow(() => playC.draw(makeCtx()), 'HUD hotbar draws');
+  // Menu inventory lists consumables with counts.
+  const menuC = new MenuScene(makeGame(saveC));
+  const invC = menuC._inventoryItems();
+  ok(invC.some((i) => i.id === 'ember_flask' && i.count === 1), 'menu inventory shows flask count');
+  ok(invC.some((i) => i.id === 'swift_elixir'), 'menu inventory shows swift elixir');
+}
+
+G('ng+ · completion flag, cycle reset, difficulty scaling');
+{
+  const saveN = new SaveManager({ storage: 'memory' });
+  saveN.load();
+  eq(saveN.startNewGamePlus(), 0, 'NG+ refused before finishing the game');
+  saveN.progress.clearedStages = LEVELS.map((l) => l.id);
+  saveN.progress.unlockedStages = 53;
+  saveN.unlockAbility('dash');
+  saveN.addItem('ember_flask', 3);
+  const flasksBefore = saveN.itemCount('ember_flask');
+  saveN.markGameCompleted();
+  ok(saveN.progress.gameCompleted, 'gameCompleted flag set');
+  eq(saveN.startNewGamePlus(), 1, 'NG+ cycle 1 starts');
+  eq(saveN.progress.ngPlus, 1, 'ngPlus counter is 1');
+  eq(saveN.progress.clearedStages.length, 0, 'NG+ resets cleared stages');
+  eq(saveN.progress.unlockedStages, 1, 'NG+ relocks stages to the first');
+  ok(saveN.hasAbility('dash'), 'NG+ keeps abilities');
+  eq(saveN.itemCount('ember_flask'), flasksBefore + 2, 'NG+ keeps inventory + grants 2 flasks');
+  const base = computeDynamicDifficulty({ difficulty: 1, stageIndex: 0 });
+  const ng1 = computeDynamicDifficulty({ difficulty: 1, stageIndex: 0, ngPlus: 1 });
+  const ng9 = computeDynamicDifficulty({ difficulty: 3, stageIndex: 52, ngPlus: 9 });
+  ok(ng1.enemyHp > base.enemyHp && ng1.enemyDamage > base.enemyDamage, 'NG+ raises enemy hp/damage');
+  ok(ng1.reward > base.reward, 'NG+ raises rewards');
+  ok(ng9.enemyDamage <= DIFFICULTY_LIMITS.enemyDamage[1], 'NG+ damage stays within cap');
+  ok(ng9.enemyHp <= DIFFICULTY_LIMITS.enemyHp[1], 'NG+ hp stays within cap');
+  // Old v4 save migrates: ngPlus defaults, completed inferred from last stage.
+  const old = makeDefaultProfile();
+  old.version = 4;
+  delete old.progress.ngPlus; delete old.progress.gameCompleted; delete old.progress.starterItemsGranted;
+  old.progress.clearedStages = ['broken-empire-4'];
+  const migrated = sanitizeProfile(JSON.parse(JSON.stringify(old)));
+  eq(migrated.progress.ngPlus, 0, 'v4 save migrates ngPlus=0');
+  ok(migrated.progress.gameCompleted, 'v4 save infers completion from final stage');
+  eq(migrated.version, 5, 'migrated save is version 5');
+}
+
+G('contact damage · ordinary hits scale with difficulty, capped');
+{
+  eq(scaleContactDamage(1, 0.6), 1, 'story: 1-dmg contact stays 1');
+  eq(scaleContactDamage(1, 1), 1, 'normal: 1-dmg contact stays 1');
+  eq(scaleContactDamage(1, 1.25), 1, 'hard early: 1-dmg contact stays 1');
+  eq(scaleContactDamage(1, 1.55), 2, 'nightmare: 1-dmg contact becomes 2');
+  eq(scaleContactDamage(2, 0.6), 1, 'story softens 2-dmg contact to 1');
+  eq(scaleContactDamage(2, 1.55), 3, 'nightmare: 2-dmg contact becomes 3');
+  eq(scaleContactDamage(3, 1.9), 5, 'contact capped at base+2');
+  eq(scaleContactDamage(1, 99), 2, 'multiplier clamped to difficulty limit');
+  // In play: nightmare tunes a 1-dmg foe to 2 contact damage.
+  const saveD = new SaveManager({ storage: 'memory' });
+  saveD.load();
+  saveD.setSetting('difficulty', 3);
+  const playD = new PlayScene(makeGame(saveD));
+  playD.enter({ index: 5, checkpoint: -1 });
+  ok(playD.enemies.some((e) => e.baseDmg === 1 && e.dmg === 2),
+    'nightmare play scene scales ordinary contact damage');
+  const saveS = new SaveManager({ storage: 'memory' });
+  saveS.load();
+  saveS.setSetting('difficulty', 0);
+  const playS = new PlayScene(makeGame(saveS));
+  playS.enter({ index: 5, checkpoint: -1 });
+  ok(playS.enemies.every((e) => e.dmg <= Math.max(1, e.baseDmg)),
+    'story play scene never raises contact damage');
+}
+
+G('secret rooms · fake-floor rooms in every region stage');
+{
+  let rooms = 0, cachesInRooms = 0;
+  for (const def of LEVELS) {
+    const parsed = parseLevel(def);
+    const list = parsed.objects.secretRooms || [];
+    if (def.regionId) eq(list.length, 1, `${def.id} has exactly one secret room`);
+    for (const room of list) {
+      rooms++;
+      const tm = new TileMap(parsed.rows, { biome: def.biome });
+      ok(tm.isFakeWall(room.entranceX, room.y), `${def.id} entrance is a fake floor tile`);
+      ok(!tm.isSolid(room.entranceX, room.y), `${def.id} fake floor is passable`);
+      ok(tm.isSolid(room.x, room.y + 1) && tm.isSolid(room.x + room.w - 1, room.y + 1),
+        `${def.id} secret room side walls are solid`);
+      ok(tm.isSolid(room.x + 2, def.height - 1), `${def.id} secret room floor is solid`);
+      ok(!tm.isSolid(room.x + 2, def.height - 2) || tm.isPlatform(room.x + 2, def.height - 2),
+        `${def.id} secret room interior is open`);
+      // Exit platforms exist inside the room.
+      let plats = 0;
+      for (let y = room.y + 1; y < def.height - 1; y++)
+        for (let x = room.x + 1; x < room.x + room.w - 1; x++)
+          if (tm.isPlatform(x, y)) plats++;
+      ok(plats >= 2, `${def.id} secret room has exit platforms`);
+      const cache = parsed.caches.find((c) =>
+        Math.floor(c.x / TILE) === room.cacheX && Math.floor(c.y / TILE) === room.cacheY);
+      ok(!!cache, `${def.id} secret room contains a cache`);
+      if (cache) cachesInRooms++;
+      eq(def.secrets, parsed.caches.length, `${def.id} secrets count matches caches`);
+    }
+  }
+  eq(rooms, 48, '48 secret rooms (one per region stage)');
+  for (const def of LEVELS) {
+    eq(def.secrets, parseLevel(def).caches.length, `${def.id} declared secrets match actual caches`);
+  }
+  const saveT = new SaveManager({ storage: 'memory' });
+  saveT.load(); saveT.setSetting('difficulty', 3);
+  const playT = new PlayScene(makeGame(saveT));
+  playT.enter({ index: 5, checkpoint: -1 });
+  const tunedFoe = playT.enemies.find((e) => e.species && e.tunedDmg === 2) || playT.enemies[0];
+  if (tunedFoe && tunedFoe.species) {
+    tunedFoe.reset();
+    eq(tunedFoe.dmg, tunedFoe.tunedDmg, 'enemy reset keeps difficulty-tuned contact damage');
+  }
+  eq(cachesInRooms, 48, 'every secret room cache is reachable data');
+  // Fake wall renders without throwing and is not a spawn char.
+  const tmF = new TileMap(['#####', '#FFF#', '#####'], {});
+  ok(tmF.isFakeWall(2, 1) && !tmF.isSolid(2, 1), 'fake wall tile passable in isolation');
+  noThrow(() => Art.drawTile(makeCtx(), 'F', 0, 0, 20, 'ashen', 0.5, 0), 'fake wall tile draws');
+
+  // Entry announcement fires once inside the room.
+  const saveR = new SaveManager({ storage: 'memory' });
+  saveR.load();
+  const playR = new PlayScene(makeGame(saveR));
+  playR.enter({ index: 5, checkpoint: -1 });
+  playR.state = 'play';
+  eq(playR.secretRooms.length, 1, 'play scene exposes the secret room');
+  const room0 = playR.secretRooms[0];
+  playR.player.x = (room0.x + 3) * TILE;
+  playR.player.y = (room0.y + 2) * TILE;
+  playR._updateProps(1 / 60);
+  ok(room0.announced, 'secret room announced on entry');
+  ok(playR.banner && playR.banner.text === t(saveR.settings.language, 'secretRoomFound'),
+    'secret room banner uses localized text');
+  // Boss contact/charge damage follows the same capped curve.
+  const bossStory = spawnBossForStage('glow', { x: 0, y: 0, dmgScale: 0.6 });
+  const bossNight = spawnBossForStage('glow', { x: 0, y: 0, dmgScale: 1.55 });
+  eq(bossStory.contactDmg, 1, 'story boss contact stays 1');
+  eq(bossStory.chargeDmg, 1, 'story boss charge softens to 1');
+  eq(bossNight.contactDmg, 2, 'nightmare boss contact becomes 2');
+  eq(bossNight.chargeDmg, 3, 'nightmare boss charge becomes 3');
 }
 
 

@@ -47,7 +47,7 @@ function makeBuilder(W, H) {
       if (e2 <= dx) { err += dx; y += sy; }
     }
   };
-  return { grid, put, rect, line };
+  return { grid, put, rect, line, secretRooms: [] };
 }
 
 function applyOp(op, b, W, H, level) {
@@ -75,6 +75,29 @@ function applyOp(op, b, W, H, level) {
       break;
     case 'clear': {
       b.rect(op.x, op.y, op.w, op.h, ' ');
+      break;
+    }
+    case 'secretRoom': {
+      // غرفة سرية هندسية تحت الأرضية: مدخلها أرضية وهمية (F) تُرسم كحجر
+      // ولا تصدّ الحركة، وداخلها مخبأ وجمرات ومنصات خروج تعيدك للأعلى.
+      const ft = op.floorTop, x = op.x, w = op.w || 8;
+      // جدران جانبية وقاع صلب وسقف، ثم نحت الداخل.
+      b.rect(x, ft, 1, H - ft, '#');
+      b.rect(x + w - 1, ft, 1, H - ft, '#');
+      b.rect(x, H - 1, w, 1, '#');
+      b.rect(x, ft, w, 1, '#');
+      b.rect(x + 1, ft + 1, w - 2, H - ft - 2, ' ');
+      // المدخل الوهمي في السقف (بلاطتان) فوق منصات الخروج.
+      b.put(x + 3, ft, 'F');
+      b.put(x + 4, ft, 'F');
+      // منصتا خروج متدرجتان (قفزة واحدة لكل درجة).
+      b.rect(x + 4, ft + 3, 2, 1, '=');
+      b.rect(x + 2, ft + 1, 2, 1, '=');
+      // المكافأة: مخبأ سري + جمرات.
+      b.put(x + w - 2, H - 2, 'c');
+      b.put(x + 1, H - 2, 'o');
+      b.put(x + 2, H - 2, 'o');
+      b.secretRooms.push({ x, y: ft, w, h: H - ft, entranceX: x + 3, cacheX: x + w - 2, cacheY: H - 2 });
       break;
     }
     case 'darkzones':
@@ -131,6 +154,7 @@ export function buildLevel(def) {
 
   // Structured objects that need parameters beyond a single character.
   const objects = {
+    secretRooms: b.secretRooms,
     platforms: [],
     saws: [],
     updrafts: [],
@@ -195,7 +219,7 @@ export const LEVELS = [
     parMs: 82000,
     targetMotes: 46,
     ability: null,
-    secrets: 3,
+    secrets: 1,
     hint: 'Move with A / D · Jump with SPACE · Attack with LEFT CLICK',
     ops: [
       F(0, 128, 16),
@@ -281,7 +305,7 @@ export const LEVELS = [
     targetMotes: 52,
     ability: 'nova',
     bossId: 'warden',
-    secrets: 3,
+    secrets: 1,
     hint: 'Glowblooms restore your Ember — stand in their light',
     ops: [
       F(0, 132, 18),
@@ -363,7 +387,7 @@ export const LEVELS = [
     parMs: 108000,
     targetMotes: 56,
     ability: 'dash',
-    secrets: 3,
+    secrets: 1,
     hint: 'Gloom Stalkers shrug off bolts — pierce them with the Void Dash',
     ops: [
       F(0, 138, 18),
@@ -453,7 +477,7 @@ export const LEVELS = [
     targetMotes: 60,
     ability: 'wings',
     bossId: 'bellwright',
-    secrets: 3,
+    secrets: 1,
     hint: 'Find the Double Jump relic to reach higher paths',
     ops: [
       F(0, 144, 22),
@@ -559,7 +583,7 @@ export const LEVELS = [
     targetMotes: 64,
     ability: 'glide',
     bossId: 'aurel',
-    secrets: 3,
+    secrets: 1,
     hint: 'Master every power before facing the Unlit Crown',
     ops: [
       F(0, 150, 22),

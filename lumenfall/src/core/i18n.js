@@ -69,7 +69,7 @@ const STRINGS = {
     controlsSub: 'Keyboard + Mouse · select an action, then press a key or mouse button',
     rebinding: 'REBINDING', pressKeyCancel: 'press a key  ·  ESC to cancel',
     earnedOf: '{n} of {total} earned', unlocked: 'UNLOCKED',
-    skyMended: 'THE SKY IS MENDED', skyMendedSub: 'Aurel has fallen. The Ember endures.',
+    skyMended: 'THE SKY IS MENDED', skyMendedSub: 'The final guardian has fallen. The Ember endures — NG+ awaits.',
     bindingsReset: 'Bindings reset', noCheckpoint: 'No checkpoint to continue',
     assistOn: 'Assist Mode on', assistOff: 'Assist Mode off',
     fullscreenUnavailable: 'Fullscreen unavailable',
@@ -78,6 +78,9 @@ const STRINGS = {
     settingsTitle: 'SETTINGS', settingsSub: 'Gameplay, display and accessibility',
     audioTitle: 'AUDIO', audioSub: 'Balance the mix',
     mobileTitle: 'MOBILE CONTROLS', mobileSub: 'Touch layout · responsiveness · accessibility',
+    itemUsed: 'Used {name}', itemEmpty: 'No {name} left', itemNoEffect: 'No effect right now',
+    consumables: 'Consumables (keys 1-4)', ngPlus: 'New Game Plus', ngPlusSub: 'Replay with your power — foes grow stronger',
+    secretRoomFound: 'Secret room found',
   },
   ar: {
     newGame: 'لعبة جديدة', continue: 'متابعة', levelSelect: 'اختيار المرحلة',
@@ -136,7 +139,7 @@ const STRINGS = {
     controlsSub: 'لوحة مفاتيح وفأرة · اختر إجراءً ثم اضغط زرًا',
     rebinding: 'إعادة التعيين', pressKeyCancel: 'اضغط زرًا  ·  ESC للإلغاء',
     earnedOf: 'تم فتح {n} من {total}', unlocked: 'مفتوح',
-    skyMended: 'أُصلحت السماء', skyMendedSub: 'سقط أوريل. والجمرة باقية.',
+    skyMended: 'أُصلحت السماء', skyMendedSub: 'سقط الحارس الأخير. والجمرة باقية — ولعبة جديدة + بانتظارك.',
     bindingsReset: 'تمت استعادة التعيينات', noCheckpoint: 'لا توجد نقطة حفظ للمتابعة',
     assistOn: 'وضع المساعدة يعمل', assistOff: 'وضع المساعدة متوقف',
     fullscreenUnavailable: 'ملء الشاشة غير متاح',
@@ -145,6 +148,9 @@ const STRINGS = {
     settingsTitle: 'الإعدادات', settingsSub: 'اللعب والعرض وإمكانية الوصول',
     audioTitle: 'الصوت', audioSub: 'وازِن المزيج الصوتي',
     mobileTitle: 'تحكم الجوال', mobileSub: 'تخطيط اللمس · الاستجابة · الوصول',
+    itemUsed: 'استخدمت {name}', itemEmpty: 'لا يوجد {name}', itemNoEffect: 'لا أثر الآن',
+    consumables: 'عناصر استهلاكية (أزرار 1-4)', ngPlus: 'لعبة جديدة +', ngPlusSub: 'أعد اللعب بقوتك — والأعداء أقوى',
+    secretRoomFound: 'وجدت غرفة سرية',
   },
 };
 

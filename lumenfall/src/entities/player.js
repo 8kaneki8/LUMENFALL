@@ -134,6 +134,9 @@ export class Player {
     this.abilityRuntime = createAbilityRuntime();
     this.pendingEffects = []; // أحداث للمنسق في play.js (انظر عقد abilities.js)
     this.shield = 0;
+    this.tonicShield = 0;   // دروع مؤقتة من منشّط الحارس (عنصر استهلاكي)
+    this.swiftT = 0;        // ثوانٍ متبقية من إكسير السرعة
+    this.swiftMul = 1;
     this.timeScale = 1;
     this.eclipseActive = false;
     this.env = { submerged: 0, inDark: false, lit: false, wind: 0, updraft: 0 };
@@ -206,6 +209,7 @@ export class Player {
     this.abilityRuntime.groundPoundArmed = false;
     this.abilityRuntime.shield = this.abilityStats?.shieldPoints || 0;
     this.shield = this.abilityRuntime.shield;
+    this.swiftT = 0;
   }
 
   /* -------------------------------------------------------------- damage */
@@ -243,6 +247,18 @@ export class Player {
         if (world?.audio) world.audio.playSfx('shield', { vol: 0.7 });
         return false;
       }
+    }
+    // دروع منشّط الحارس (عنصر استهلاكي) تمتص ما تبقى، نقطة لكل درع.
+    while (this.tonicShield > 0 && dmg > 0) {
+      this.tonicShield -= 1;
+      dmg -= 1;
+      this._effect({ type: 'shieldBreak', x: this.x, y: this.y, remaining: this.tonicShield });
+      if (world?.particles) world.particles.emit('spark', this.x, this.y, { count: 12 });
+      if (world?.audio) world.audio.playSfx('shield', { vol: 0.7 });
+    }
+    if (dmg <= 0) {
+      this.iframes = Math.max(this.iframes, 0.5);
+      return false;
     }
     this.hp -= dmg;
     this.stats.damageTaken += dmg;
@@ -379,8 +395,9 @@ export class Player {
     const ax = input.axisX();
     const accel = (this.onGround ? PLAYER.ACCEL : PLAYER.AIR_ACCEL * ab.airControlMul);
     const fric = this.onGround ? PLAYER.FRICTION : PLAYER.AIR_FRICTION;
+    if (this.swiftT > 0) this.swiftT = Math.max(0, this.swiftT - dt);
     const speedMul = ab.runSpeedMul * (this.eclipseActive ? ABILITY_MAP.eclipse_form.effect.speedMul : 1) *
-      (swimming ? ab.swimSpeedMul : 1);
+      (swimming ? ab.swimSpeedMul : 1) * (this.swiftT > 0 ? (this.swiftMul || 1) : 1);
     const target = ax * PLAYER.RUN_SPEED * speedMul;
 
     if (this.wallJumpLock > 0 && !this.onGround) {

@@ -640,6 +640,7 @@ export function computeDynamicDifficulty(input = {}) {
   const level = clamp(Number(input.level ?? 1) || 1, 1, 99);
   const deaths = clamp(Number(input.deaths ?? 0) || 0, 0, 999);
   const secrets = clamp(Number(input.secretsFound ?? input.secrets ?? 0) || 0, 0, 999);
+  const ngPlus = clamp(Math.round(Number(input.ngPlus ?? 0) || 0), 0, 99);
 
   // تقدم اللاعب يرفع التحدي بلطف شديد وبسقف، والموت المتكرر يخفف قليلًا (رحمة محدودة).
   const power = clamp(abilities * 0.004 + bosses * 0.012 + (level - 1) * 0.006, 0, 0.22);
@@ -648,10 +649,24 @@ export function computeDynamicDifficulty(input = {}) {
   const lim = (v, key) => clamp(v, DIFFICULTY_LIMITS[key][0], DIFFICULTY_LIMITS[key][1]);
   return Object.freeze({
     difficulty: diffId, key: base.key, nameAr: base.nameAr,
-    enemyHp: lim(base.enemyHp * (1 + stageScale + power - mercy), 'enemyHp'),
-    enemyDamage: lim(base.enemyDamage * (1 + stageScale * 0.5 + power * 0.5 - mercy), 'enemyDamage'),
-    enemySpeed: lim(base.enemySpeed * (1 + stageScale * 0.25 + power * 0.2), 'enemySpeed'),
-    bossHp: lim(base.bossHp * (1 + stageScale * 0.6 + power * 0.7 - mercy * 0.5), 'bossHp'),
-    reward: lim(base.reward * (1 + clamp(secrets * 0.01, 0, 0.2) + stageScale * 0.3), 'reward'),
+    ngPlus,
+    // NG+: كل دورة ترفع الصحة/الضرر/المكافأة بحدود السقوف نفسها.
+    enemyHp: lim(base.enemyHp * (1 + stageScale + power - mercy + ngPlus * 0.35), 'enemyHp'),
+    enemyDamage: lim(base.enemyDamage * (1 + stageScale * 0.5 + power * 0.5 - mercy + ngPlus * 0.18), 'enemyDamage'),
+    enemySpeed: lim(base.enemySpeed * (1 + stageScale * 0.25 + power * 0.2 + ngPlus * 0.03), 'enemySpeed'),
+    bossHp: lim(base.bossHp * (1 + stageScale * 0.6 + power * 0.7 - mercy * 0.5 + ngPlus * 0.4), 'bossHp'),
+    reward: lim(base.reward * (1 + clamp(secrets * 0.01, 0, 0.2) + stageScale * 0.3 + ngPlus * 0.25), 'reward'),
   });
+}
+
+/**
+ * ضرر التلامس العادي بعد تحجيم الصعوبة، بسقوف عادلة:
+ * - لا يقل عن 1 أبدًا (التلامس يوجع دائمًا) ولا يتجاوز الأساس +2.
+ * - الأساس 1 يبقى 1 حتى مضاعف 1.45 (صعبة متأخرة/كابوس/NG+) فيصير 2.
+ * - الأساس 2+ يخف في القصة (×0.6) ويثقل في الكابوس دون قفزات قاتلة.
+ */
+export function scaleContactDamage(baseDmg, enemyDamageMul) {
+  const base = Math.max(1, Math.round(Number(baseDmg) || 1));
+  const mul = clamp(Number(enemyDamageMul) || 1, DIFFICULTY_LIMITS.enemyDamage[0], DIFFICULTY_LIMITS.enemyDamage[1]);
+  return clamp(Math.round(base * mul), 1, base + 2);
 }

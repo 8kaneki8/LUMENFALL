@@ -27,6 +27,7 @@ export { LoadingScreen };
 import { ACTIONS, HUMAN_KEY } from '../core/input.js';
 import { Particles } from '../core/particles.js';
 import { t, isArabic, STAGE_AR } from '../core/i18n.js';
+import { CONSUMABLES } from '../core/items.js';
 
 const VW = 640;
 const VH = 360;
@@ -516,6 +517,12 @@ export class MenuScene {
       onConfirm: () => this._continue(),
     });
     rows.push({ label: this.tr('newGame'), icon: 'new', onConfirm: () => this._newGame() });
+    if (p.gameCompleted) {
+      rows.push({
+        label: `${this.tr('ngPlus')}${p.ngPlus ? ` ${p.ngPlus + 1}` : ''}`, icon: 'star',
+        value: this.tr('ngPlusSub'), onConfirm: () => this._startNgPlus(),
+      });
+    }
     rows.push({
       label: this.L('worldMap'), icon: 'map',
       value: `${p.clearedStages.length}/${LEVELS.length}`,
@@ -601,7 +608,7 @@ export class MenuScene {
 
   _controlsRows() {
     const rows = ACTIONS.map((a) => ({
-      label: a === 'DASH' ? 'DASH (unlock in later stages)' : a === 'ATTACK' ? 'ATTACK (mouse / keyboard)' : a,
+      label: a === 'DASH' ? 'DASH (unlock in later stages)' : a === 'ATTACK' ? 'ATTACK (mouse / keyboard)' : a.startsWith('ITEM') ? `${isArabic(this.lang) ? 'عنصر' : 'ITEM'} ${a.slice(4)}` : a,
       value: HUMAN_KEY(this.input.bindings[a][0]),
       hint: this.input.bindings[a].map(HUMAN_KEY).join('  /  '),
       onConfirm: () => this._beginCapture(a),
@@ -638,6 +645,7 @@ export class MenuScene {
 
   _victoryRows() {
     return [
+      { label: this.tr('ngPlus'), value: this.tr('ngPlusSub'), onConfirm: () => this._startNgPlus() },
       { label: this.tr('freePlay'), onConfirm: () => this._goto('map') },
       { label: this.tr('achievements'), onConfirm: () => this._goto('achievements') },
       { label: this.tr('credits'), onConfirm: () => this._goto('credits') },
@@ -1056,7 +1064,7 @@ export class MenuScene {
       trinket: eq.trinket || legacy.relic || legacy.charm || legacy.trinket,
     };
     const source = ext && ext.length ? ext : ITEMS_FALLBACK;
-    return source.filter((i) => i && i.id).map((item) => {
+    const equipmentItems = source.filter((i) => i && i.id).map((item) => {
       const owned = typeof item.owned === 'function' ? !!item.owned(this.save)
         : item.owned !== false;
       const slot = item.slot || 'relic';
@@ -1068,10 +1076,33 @@ export class MenuScene {
         slotLabel: this.L({ weapon: 'slotWeapon', cloak: 'slotCloak', relic: 'slotRelic', charm: 'slotCharm' }[slot] || 'slotRelic'),
       };
     });
+    // العناصر الاستهلاكية (أزرار 1-4 أثناء اللعب) + شظايا الآثار، بأعدادها الحقيقية.
+    const counts = (p.inventory && p.inventory.items) || {};
+    const consumables = CONSUMABLES.map((c) => ({
+      ...c, slot: 'consumable', owned: (counts[c.id] || 0) > 0, equipped: false,
+      count: counts[c.id] || 0,
+      label: `${isArabic(this.lang) ? c.nameAr : c.name} ×${counts[c.id] || 0}`,
+      descText: isArabic(this.lang) ? c.descAr : c.desc,
+      slotLabel: this.tr('consumables'),
+    }));
+    const shardCount = counts['relic-shard'] || 0;
+    const shards = shardCount > 0 ? [{
+      id: 'relic-shard', slot: 'consumable', icon: 'key', owned: true, equipped: false,
+      count: shardCount,
+      label: `${isArabic(this.lang) ? 'شظية أثر' : 'Relic Shard'} ×${shardCount}`,
+      descText: isArabic(this.lang) ? 'شظايا آثار المناطق التي حررتها.' : 'Shards of the region relics you freed.',
+      slotLabel: this.tr('consumables'),
+    }] : [];
+    return [...equipmentItems, ...consumables, ...shards];
   }
 
   _toggleEquip(item) {
     if (!item) return;
+    if (item.slot === 'consumable') {
+      this.audio.playSfx('ui_click', { vol: 0.5 });
+      this._toast(item.descText || item.label);
+      return;
+    }
     if (!item.owned) { this.audio.playSfx('ui_error', { vol: 0.45 }); this._toast(this.L('notOwned')); return; }
     const p = this.save.progress;
     const SLOT_MAP = { weapon: 'weapon', cloak: 'armor', armor: 'armor', relic: 'trinket', charm: 'trinket', trinket: 'trinket' };
@@ -1187,6 +1218,15 @@ export class MenuScene {
   /* ---------------------------------------------------------------- launch */
   _newGame() {
     this.save.clearCheckpoint();
+    this._startIntro();
+  }
+
+  _startNgPlus() {
+    const cycle = typeof this.save.startNewGamePlus === 'function'
+      ? this.save.startNewGamePlus() : 0;
+    if (!cycle) { this.audio.playSfx('ui_error', { vol: 0.5 }); return; }
+    this.audio.playSfx('unlock', { vol: 0.9 });
+    this._toast(`NG+${cycle}`);
     this._startIntro();
   }
 
@@ -1901,7 +1941,9 @@ export class MenuScene {
           size: 9, align: rtl ? 'right' : 'left', color: UI.dim, weight: 700,
         });
     });
+    const page = Math.floor(this.inventorySel / this._gridPageSize('inventory'));
     items.forEach((item, i) => {
+      if (Math.floor(i / this._gridPageSize('inventory')) !== page) return;
       const r = this._gridCellRect('inventory', i);
       if (r.y > 292) return;
       const sel = i === this.inventorySel;
@@ -1921,7 +1963,8 @@ export class MenuScene {
     });
     const item = items[this.inventorySel];
     if (item) this._detailStrip(ctx, `${item.label} · ${item.slotLabel}`, item.descText,
-      !item.owned ? this.L('notOwned') : item.equipped ? `${this.L('equipped')} · ENTER ${this.L('unequip')}` : `ENTER ${this.L('equip')}`);
+      item.slot === 'consumable' ? this.tr('consumables')
+        : !item.owned ? this.L('notOwned') : item.equipped ? `${this.L('equipped')} · ENTER ${this.L('unequip')}` : `ENTER ${this.L('equip')}`);
   }
 
   /* -------------------------------------------------------------- quests */
@@ -2072,18 +2115,19 @@ export class MenuScene {
     for (let i = 0; i < 18; i++) {
       emberMote(ctx, (i * 61) % VW, 120 + Math.sin(this.t * 0.7 + i) * 40 + (i % 5) * 30, this.t, i);
     }
+    const ar = isArabic(this.lang);
     const stats = [
-      ['Ember Motes gathered', String(p.motes)],
-      ['Stages cleared', `${p.clearedStages.length} / ${LEVELS.length}`],
-      ['Achievements', `${this.save.earnedCount()} / ${ACHIEVEMENTS.length}`],
-      ['Total deaths', String(p.deaths)],
-      ['Journey time', formatTime(p.playTimeMs)],
+      [ar ? 'الجمرات المجموعة' : 'Ember Motes gathered', String(p.motes)],
+      [ar ? 'المراحل المنجزة' : 'Stages cleared', `${p.clearedStages.length} / ${LEVELS.length}`],
+      [ar ? 'الإنجازات' : 'Achievements', `${this.save.earnedCount()} / ${ACHIEVEMENTS.length}`],
+      [ar ? 'مرات السقوط' : 'Total deaths', String(p.deaths)],
+      [ar ? 'زمن الرحلة' : 'Journey time', formatTime(p.playTimeMs)],
     ];
     panel(ctx, VW / 2 - 190, 108, 380, 112, { r: 12, fill: 'rgba(7,10,19,0.7)', border: `rgba(255,179,71,${0.2 + pulse * 0.2})` });
     let y = 130;
     for (const [k, v] of stats) {
-      text(ctx, k, VW / 2 - 170, y, { size: 11, color: UI.dim, weight: 600 });
-      text(ctx, v, VW / 2 + 170, y, { size: 11.5, align: 'right', color: UI.text, weight: 700, font: UI.mono });
+      text(ctx, k, ar ? VW / 2 + 170 : VW / 2 - 170, y, { size: 11, align: ar ? 'right' : 'left', color: UI.dim, weight: 600 });
+      text(ctx, v, ar ? VW / 2 - 170 : VW / 2 + 170, y, { size: 11.5, align: ar ? 'left' : 'right', color: UI.text, weight: 700, font: UI.mono });
       y += 18;
     }
     this.nav.draw(ctx, this.t);

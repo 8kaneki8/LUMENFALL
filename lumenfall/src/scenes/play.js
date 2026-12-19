@@ -30,7 +30,8 @@ import { recordSeen, recordKill } from '../entities/bestiary-data.js';
 import {
   spawnBossForStage, BOSSES, REGION_BOSSES, spawnRegionBoss,
 } from '../entities/bosses.js';
-import { computeDynamicDifficulty, ABILITY_DEFS } from '../core/abilities.js';
+import { computeDynamicDifficulty, scaleContactDamage, ABILITY_DEFS } from '../core/abilities.js';
+import { CONSUMABLES, CONSUMABLE_BY_SLOT, applyConsumable } from '../core/items.js';
 import * as Art from '../render/art.js';
 import { UI, text, panel, bar, roundRect, keycap, title } from '../ui/ui.js';
 import { t, isArabic, STAGE_AR, ABILITY_AR } from '../core/i18n.js';
@@ -242,6 +243,7 @@ export class PlayScene {
       level: prog.level || 1,
       deaths: prog.deaths || 0,
       secretsFound: Object.values(prog.secretsFound || {}).reduce((a, n) => a + (Number(n) || 0), 0),
+      ngPlus: prog.ngPlus || 0,
     });
 
     this.map = new TileMap(parsed.rows, { biome: def.biome });
@@ -281,6 +283,7 @@ export class PlayScene {
     // --- object layer
     this.props = parsed.props;
     this.caches = parsed.caches;
+    this.secretRooms = (parsed.objects.secretRooms || []).map((r) => ({ ...r, announced: false }));
     this.checkpoints = parsed.checkpointSpawns.map((c, i) => ({ ...c, index: i, lit: false }));
     if (this.checkpointIndex >= 0 && this.checkpoints[this.checkpointIndex]) {
       this.checkpoints[this.checkpointIndex].lit = true;
@@ -381,8 +384,10 @@ export class PlayScene {
     if (diff) {
       e.K.patrolSpeed = Math.round(e.K.patrolSpeed * diff.enemySpeed);
       e.K.chaseSpeed = Math.round(e.K.chaseSpeed * diff.enemySpeed);
-      if (diff.enemyDamage >= 1.45 && e.dmg >= 2) e.dmg += 1;
-      else if (diff.enemyDamage <= 0.65 && e.dmg >= 2) e.dmg -= 1;
+      // ضرر التلامس العادي يتدرج مع الصعوبة بسقوف عادلة (scaleContactDamage).
+      if (e.baseDmg == null) e.baseDmg = e.dmg;
+      e.dmg = scaleContactDamage(e.baseDmg, diff.enemyDamage);
+      e.tunedDmg = e.dmg; // يبقى بعد reset() عند نقطة الحفظ
     }
     const aggroMul = this.player?.abilityStats?.aggroMul ?? 1;
     if (aggroMul !== 1) {
@@ -557,6 +562,12 @@ export class PlayScene {
         }
       }
     }
+    if (!this._wasCleared && typeof this.save.addItem === 'function') {
+      this.save.addItem('lumen_vial', 1); // مكافأة أول إكمال: قارورة نور
+    }
+    if (def.index + 1 >= this.game.levels.length && typeof this.save.markGameCompleted === 'function') {
+      this.save.markGameCompleted(); // يفتح New Game Plus
+    }
     this._syncQuests();
     this.results = { r, earned, nextIndex: def.index + 1, hasNext: def.index + 1 < this.game.levels.length };
     this.save.clearCheckpoint();
@@ -608,6 +619,36 @@ export class PlayScene {
       this.stageDamage += data && data.dmg ? data.dmg : 1;
       this.statsDamage = (this.statsDamage || 0) + 1;
     }
+  }
+
+  /**
+   * استخدام عنصر استهلاكي من الشريط السريع (خانة 1..4).
+   * لا يُخصم العنصر إن لم يكن له أثر الآن (صحة/جمرة كاملة...).
+   */
+  useConsumable(slot) {
+    const def = CONSUMABLE_BY_SLOT[slot];
+    if (!def || !this.player || this.player.dead || this.state !== 'play') return false;
+    const have = typeof this.save.itemCount === 'function' ? this.save.itemCount(def.id) : 0;
+    if (have <= 0) {
+      this.audio.playSfx('ui_error', { vol: 0.4 });
+      this.banner = { text: this.tr('itemEmpty', { name: isArabic(this.lang) ? def.nameAr : def.name }), t: 0, dur: 1.4 };
+      return false;
+    }
+    const res = applyConsumable(this.player, def.id);
+    if (!res.ok) {
+      this.audio.playSfx('ui_error', { vol: 0.4 });
+      this.banner = { text: this.tr('itemNoEffect'), t: 0, dur: 1.4 };
+      return false;
+    }
+    this.save.removeItem(def.id, 1);
+    this.audio.playSfx(def.heal ? 'heal' : 'checkpoint', { vol: 0.75 });
+    this.particles.emit(def.heal ? 'heal' : 'ember', this.player.x, this.player.y - 8, { count: 18 });
+    this.fxRings.push({ x: this.player.x, y: this.player.y, r: 24, t: 0, dur: 0.4, color: def.color });
+    this.banner = {
+      text: this.tr('itemUsed', { name: isArabic(this.lang) ? def.nameAr : def.name }),
+      t: 0, dur: 1.6,
+    };
+    return true;
   }
 
   hurtPlayer(dmg, dir) {
@@ -871,6 +912,7 @@ export class PlayScene {
     this.save.addMotes(motes);
     if (typeof this.save.addXp === 'function') this.save.addXp(Math.round(120 * diffReward));
     this.floatTexts.push({ x: boss.x, y: boss.y - 50, text: `+${motes}`, t: 0, color: UI.ember });
+    if (typeof this.save.addItem === 'function') this.save.addItem('ember_flask', 1);
     if (boss.regionBoss) {
       const relicId = `relic-${boss.regionId}`;
       const firstKill = !(this.save.progress.relics || []).includes(relicId);
@@ -936,6 +978,9 @@ export class PlayScene {
 
     if (this.input.justPressed('PAUSE')) { this._openPause(); return; }
     if (this.input.justPressed('MAP')) this.mapOpen = !this.mapOpen;
+    for (let slot = 1; slot <= 4; slot++) {
+      if (this.input.justPressed(`ITEM${slot}`)) this.useConsumable(slot);
+    }
 
     // ---- objects
     this._moveObjects(dt);
@@ -1366,6 +1411,20 @@ export class PlayScene {
       }
     }
 
+    // Secret rooms: announce once when Cindra drops through the fake floor.
+    for (const room of this.secretRooms || []) {
+      if (room.announced) continue;
+      const inside = p.x > room.x * TILE && p.x < (room.x + room.w) * TILE
+        && p.y > (room.y + 0.5) * TILE;
+      if (inside) {
+        room.announced = true;
+        this._miniCache = null; // أعد رسم الخريطة المصغرة بعد كشف الغرفة
+        this.audio.playSfx('secret', { vol: 0.7 });
+        this.banner = { text: this.tr('secretRoomFound'), t: 0, dur: 2.2 };
+        this.particles.emit('motes', p.x, p.y - 10, { count: 18 });
+      }
+    }
+
     // Caches (hidden secrets)
     for (const c of this.caches) {
       if (c.opened) continue;
@@ -1378,6 +1437,12 @@ export class PlayScene {
         this.particles.emit('motes', c.x, c.y - 6, { count: 22 });
         this.banner = { text: this.tr('cacheFound'), t: 0, dur: 2.2 };
         this.save.addMotes(Math.round(5 * (this.difficulty?.reward || 1)));
+        // كل مخبأ سري يمنح عنصرًا استهلاكيًا (تناوب حتمي حسب المرحلة).
+        if (typeof this.save.addItem === 'function') {
+          const gift = CONSUMABLES[(this.def.index + this.stageSecrets) % CONSUMABLES.length];
+          this.save.addItem(gift.id, 1);
+          this.floatTexts.push({ x: c.x, y: c.y - 34, text: `+1 ${isArabic(this.lang) ? gift.nameAr : gift.name}`, t: 0, color: gift.color });
+        }
         // Secret caches attune secret abilities at lifetime milestones.
         const totalSecrets = Object.values(this.save.progress.secretsFound || {})
           .reduce((a, n) => a + (Number(n) || 0), 0) + this.stageSecrets;
@@ -2017,11 +2082,39 @@ export class PlayScene {
     text(ctx, `✦ ${p.abilities.size}/${ABILITY_DEFS.length}`, 22 + abil.length * 22 + 6, VH - 22, {
       size: 9, color: UI.dim, weight: 700, font: UI.mono, baseline: 'middle',
     });
-    // Shield charges + time-slow indicator.
-    if ((p.shield || 0) > 0) {
-      for (let i = 0; i < p.shield; i++) {
+    // Shield charges (ability + ward tonic) + time-slow indicator.
+    const shieldTotal = (p.shield || 0) + (p.tonicShield || 0);
+    if (shieldTotal > 0) {
+      for (let i = 0; i < shieldTotal; i++) {
         Art.drawAbilityIcon(ctx, 'shield', 18 + p.maxHp * 17 + 8 + i * 15, 20, 13, true);
       }
+    }
+    if ((this.save.progress.ngPlus || 0) > 0) {
+      text(ctx, `NG+${this.save.progress.ngPlus}`, VW - 20, 36, {
+        size: 9, align: 'right', color: UI.violet, weight: 800, letter: 1.2,
+      });
+    }
+    // --- consumable hotbar (keys 1-4 / touch buttons)
+    for (let i = 0; i < CONSUMABLES.length; i++) {
+      const def = CONSUMABLES[i];
+      const count = typeof this.save.itemCount === 'function' ? this.save.itemCount(def.id) : 0;
+      const x = 22 + i * 34, y = VH - 52;
+      panel(ctx, x - 13, y - 13, 30, 26, {
+        r: 5, fill: 'rgba(5,6,12,0.55)',
+        border: count > 0 ? def.color : 'rgba(255,255,255,0.14)',
+      });
+      ctx.save();
+      ctx.globalAlpha = count > 0 ? 1 : 0.3;
+      Art.drawAbilityIcon(ctx, def.icon, x, y - 2, 13, count > 0);
+      ctx.restore();
+      text(ctx, `${def.slot}`, x - 9, y - 8, { size: 7, color: UI.dim, weight: 800, font: UI.mono });
+      text(ctx, `×${count}`, x + 8, y + 8, {
+        size: 8, align: 'right', color: count > 0 ? '#fff6dd' : UI.faint, weight: 800, font: UI.mono,
+      });
+    }
+    if (p.swiftT > 0) {
+      text(ctx, isArabic(this.lang) ? `سرعة ${Math.ceil(p.swiftT)}ث` : `SWIFT ${Math.ceil(p.swiftT)}s`,
+        22 + CONSUMABLES.length * 34 + 4, VH - 52, { size: 8, color: '#7ee787', weight: 800 });
     }
     if ((p.timeScale ?? 1) < 1 || this.slowFxT > 0) {
       text(ctx, isArabic(this.lang) ? 'زمن بطيء' : 'SLOW TIME', VW / 2, 44, {
@@ -2114,7 +2207,17 @@ export class PlayScene {
       || (this.player?.abilityStats?.secretRadius || 0) > 0
       || (this.player?.abilityStats?.treasureRadius || 0) > 0;
     if (showCaches) {
-      for (const cache of this.caches || []) if (!cache.opened) mark(cache.x, cache.y, '#c39cff', expanded ? 2.8 : 1.3);
+      const revealAll = (this.player?.abilityStats?.mapReveal || 0) > 0
+        || (this.player?.abilityStats?.secretRadius || 0) > 0
+        || (this.player?.abilityStats?.treasureRadius || 0) > 0;
+      for (const cache of this.caches || []) {
+        if (cache.opened) continue;
+        // مخبأ الغرفة السرية لا يظهر على الخريطة قبل اكتشاف الغرفة.
+        const hiddenRoom = (this.secretRooms || []).some((r) => !r.announced
+          && Math.floor(cache.x / TILE) === r.cacheX && Math.floor(cache.y / TILE) === r.cacheY);
+        if (hiddenRoom && !revealAll) continue;
+        mark(cache.x, cache.y, '#c39cff', expanded ? 2.8 : 1.3);
+      }
     }
     for (const enemy of this.enemies || []) if (!enemy.dead) mark(enemy.x, enemy.y, '#ff7185', expanded ? 2.6 : 1.2);
     if (this.orb && !this.orb.taken) mark(this.orb.x, this.orb.y, '#9ff3ff', expanded ? 3.2 : 1.6);
@@ -2140,7 +2243,11 @@ export class PlayScene {
   _paintMiniCells(ctx, ox, oy, cellW, cellH) {
     for (let cy = 0; cy < this.map.h; cy++) {
       for (let cx = 0; cx < this.map.w; cx++) {
-        const ch = this.map.grid[cy][cx];
+        let ch = this.map.grid[cy][cx];
+        // الغرفة السرية غير المكتشفة تُرسم كمصمت حتى لا تفضحها الخريطة.
+        const concealed = (this.secretRooms || []).some((r) => !r.announced
+          && cx >= r.x && cx < r.x + r.w && cy >= r.y && cy < r.y + r.h);
+        if (concealed) ch = '#';
         if (ch === ' ' || ch === '.') continue;
         ctx.fillStyle = ch === '^' || ch === 'v' ? 'rgba(255,105,120,0.85)' :
           ch === '=' ? 'rgba(159,243,255,0.72)' :

@@ -26,6 +26,7 @@ export const TILES = {
   '^': { name: 'spikeUp',   hazard: true, kind: 'spike', dir: -1 },
   'v': { name: 'spikeDown', hazard: true, kind: 'spike', dir: 1 },
   '~': { name: 'water',     water: true,  kind: 'water' },
+  'F': { name: 'fakeWall',  kind: 'fakeWall' }, // جدار/أرضية وهمية: تُرسم كحجر ولا تصدّ الحركة (مدخل غرفة سرية)
   ' ': { name: 'empty',     kind: 'empty' },
   '.': { name: 'empty',     kind: 'empty' },
 };
@@ -115,6 +116,7 @@ export class TileMap {
   isPlatform(cx, cy) { const t = TILES[this.charAt(cx, cy)]; return !!(t && t.platform); }
   isHazard(cx, cy) { const t = TILES[this.charAt(cx, cy)]; return !!(t && t.hazard); }
   isWater(cx, cy) { const t = TILES[this.charAt(cx, cy)]; return !!(t && t.water); }
+  isFakeWall(cx, cy) { return this.charAt(cx, cy) === 'F'; }
   isCrumble(cx, cy) { const t = TILES[this.charAt(cx, cy)]; return !!(t && t.crumble); }
 
   solidAtPx(px, py) { return this.isSolid(Math.floor(px / TILE), Math.floor(py / TILE)); }

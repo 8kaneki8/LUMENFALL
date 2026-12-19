@@ -781,9 +781,11 @@ function generateStage(region, tier, slot, startIndex) {
     { o: 'spawn', x: 5, y: stand, ch: '@' },
     { o: 'heal', x: W - 6, y: stand },
     { o: 'portal', x: W - 3, y: stand },
+    // غرفة سرية تحت الأرضية قرب النهاية: مدخلها أرضية وهمية مشققة.
+    { o: 'secretRoom', x: W - 14, floorTop, w: 8 },
   ];
 
-  const cacheCount = ops.filter((o) => o.o === 'cache').length;
+  const cacheCount = ops.filter((o) => o.o === 'cache').length + 1; // + مخبأ الغرفة السرية
   const moteCount = ops.filter((o) => o.o === 'motes').reduce((n, o) => n + (o.count || 0), 0);
   const globalSlot = tier * 4 + slot;
   const reward = slot === 3

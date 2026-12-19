@@ -49,6 +49,10 @@ export class MobileControls {
       #lf-touch-controls .lf-btn[data-id="doubleJump"]{grid-column:3;grid-row:2}
       #lf-touch-controls .lf-btn[data-id="interact"]{grid-column:1;grid-row:1}
       #lf-touch-controls .lf-btn[data-id="nova"]{grid-column:2;grid-row:1;border-color:rgba(255,215,154,.75);color:#ffe9a8}
+      #lf-touch-controls .lf-item-actions{position:absolute;right:clamp(14px,4vw,42px);bottom:calc(env(safe-area-inset-bottom,0px) + clamp(150px,26vh,210px));display:flex;gap:8px;pointer-events:none}
+      #lf-touch-controls .lf-item-actions .lf-btn{width:44px;height:44px;font-size:17px;border-color:rgba(255,179,71,.55);color:#ffd89c}
+      #lf-touch-controls.lf-left-handed .lf-item-actions{right:auto;left:clamp(14px,4vw,42px)}
+      #lf-touch-controls.lf-menu-mode .lf-item-actions{display:none}
       #lf-touch-controls .lf-top-actions{position:absolute;top:calc(env(safe-area-inset-top,0px) + 10px);left:50%;transform:translateX(-50%);display:flex;gap:10px;pointer-events:none}
       #lf-touch-controls .lf-top-actions .lf-btn{width:44px;height:44px;font-size:17px}
       #lf-touch-controls.lf-menu-mode .lf-top-actions{display:none}
@@ -73,6 +77,12 @@ export class MobileControls {
         <button class="lf-btn" data-id="dash" data-action="DASH" aria-label="Dash">➤</button>
         <button class="lf-btn" data-id="doubleJump" data-action="JUMP" aria-label="Double jump">✧</button>
         <button class="lf-btn" data-id="nova" data-action="SPECIAL" aria-label="Lumen Nova">✺</button>
+      </div>
+      <div class="lf-item-actions" aria-label="عناصر استهلاكية">
+        <button class="lf-btn" data-id="item1" data-action="ITEM1" aria-label="قارورة الجمرة — شفاء">♥</button>
+        <button class="lf-btn" data-id="item2" data-action="ITEM2" aria-label="قارورة النور — طاقة">✦</button>
+        <button class="lf-btn" data-id="item3" data-action="ITEM3" aria-label="منشّط الحارس — درع">⬡</button>
+        <button class="lf-btn" data-id="item4" data-action="ITEM4" aria-label="إكسير السرعة">➤</button>
       </div>
       <div class="lf-top-actions" aria-label="Pause and map">
         <button class="lf-btn" data-id="pause" data-action="PAUSE" aria-label="Pause">❚❚</button>
