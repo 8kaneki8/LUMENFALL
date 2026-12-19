@@ -19,7 +19,7 @@ import { BOSSES, BOSS_FOR_STAGE, spawnBossForStage, bossReachabilityReport, BOSS
 import { checkAllStages } from '../src/world/reachability.js';
 import { SKIN_DEFS, validateSkinData, createSkinState, buySkin, selectSkin, listSkins, normalizeSkinState } from '../src/core/skins.js';
 import { ProjectileSystem } from '../src/entities/projectiles.js';
-import { PlayScene } from '../src/scenes/play.js';
+import { PlayScene, SAFE_RADIUS, BOSS_SAFE_DISTANCE } from '../src/scenes/play.js';
 import { MenuScene } from '../src/scenes/menu.js';
 import { Audio, MUSIC_ENABLED } from '../src/core/audio.js';
 import { Player, PLAYER } from '../src/entities/player.js';
@@ -1633,6 +1633,74 @@ G('reachability · وصولية المراحل والزعماء');
   ok(bossReach.filter((r) => !r.grounded).every((r) =>
     r.phases.every((w) => w.windowKind === 'descend' && w.gapX <= BOSS_REACHABILITY.maxWindowGapX)),
     'flying bosses descend into basic-weapon range');
+}
+
+
+G('swim · السباحة ومناطق أمان الريسبون');
+{
+  const rows = [];
+  for (let y = 0; y < 16; y++) { let r = ''; for (let x = 0; x < 20; x++) r += (x === 0 || x === 19 || y === 15) ? '#' : (y >= 5 ? '~' : ' '); rows.push(r); }
+  const swimWorld = (x, y) => {
+    const input = new Input();
+    const world = { input, map: new TileMap(rows, {}), settings: {}, lights: [], updrafts: [], windZones: [],
+      saws: [], enemies: [], boss: null, time: 0, particles: { emit() {} }, audio: { playSfx() {} },
+      cam: { addTrauma() {}, kick() {} }, isInDark: () => false };
+    const p = new Player({ x, y });
+    const step = (n) => { for (let k = 0; k < n; k++) { input.beginFrame(); p.update(1 / 60, world); } };
+    return { p, input, world, step };
+  };
+  { const s = swimWorld(10 * TILE, 12 * TILE); s.step(120);
+    ok(s.p.y < 14 * TILE, 'idle swimmer does not sink to pool floor');
+    eq(s.p.state, 'swim', 'swim state active underwater'); }
+  { const s = swimWorld(10 * TILE, 12 * TILE); press(s.input, 'KeyW'); s.step(90);
+    ok(s.p.y < 8 * TILE, 'UP swims up'); ok(s.p.vy > -PLAYER.SWIM_UP * 1.9 - 1, 'swim up speed capped'); }
+  { const s = swimWorld(10 * TILE, 8 * TILE); press(s.input, 'KeyS'); s.step(90);
+    ok(s.p.y > 11 * TILE, 'DOWN dives'); }
+  { const s = swimWorld(10 * TILE, 12 * TILE); s.input.setTouchAxis(0, -1); s.step(90);
+    ok(s.p.y < 8 * TILE, 'touch joystick up swims up'); }
+  { const s = swimWorld(10 * TILE, 2 * TILE); s.p.vy = 500; let maxVy = 0;
+    for (let k = 0; k < 90; k++) { s.step(1); if (s.p.env.submerged > 0.35) maxVy = Math.max(maxVy, s.p.vy); }
+    ok(maxVy < 220, 'water entry damps fall speed'); }
+  { // exit onto a ledge two tiles above the surface
+    const r2 = [];
+    for (let y = 0; y < 16; y++) { let r = ''; for (let x = 0; x < 20; x++) {
+      let c = ' '; if (y === 15 || x === 0) c = '#'; else if (x >= 2 && x <= 12 && y >= 5) c = '~'; else if (x >= 13 && y >= 3) c = '#'; r += c; } r2.push(r); }
+    const input = new Input();
+    const world = { input, map: new TileMap(r2, {}), settings: {}, lights: [], updrafts: [], windZones: [],
+      saws: [], enemies: [], boss: null, time: 0, particles: { emit() {} }, audio: { playSfx() {} },
+      cam: { addTrauma() {}, kick() {} }, isInDark: () => false };
+    const p = new Player({ x: 11 * TILE, y: 10 * TILE });
+    press(input, 'Space'); press(input, 'KeyD');
+    for (let k = 0; k < 360; k++) { input.beginFrame(); p.update(1 / 60, world); }
+    ok(p.onGround && p.x > 13 * TILE, 'swimmer exits onto ledge two tiles above surface');
+  }
+  { const s = swimWorld(10 * TILE, 12 * TILE);
+    s.world.updrafts = [{ x: 10 * TILE, y: 8 * TILE, w: 80, h: 220, force: 900 }];
+    s.step(150); ok(s.p.y < 11 * TILE, 'updraft current lifts swimmer'); }
+
+  // Safe respawn zones in every stage: no spawned enemy inside SAFE_RADIUS
+  // of start/checkpoints, checkpoints stand on ground, boss triggers far.
+  for (let i = 0; i < LEVELS.length; i++) {
+    const save = new SaveManager({ storage: 'memory' });
+    const scene = new PlayScene(makeGame(save));
+    scene.enter({ index: i, checkpoint: -1 });
+    const pts = scene.safePoints || [];
+    ok(pts.length >= 2, `stage ${LEVELS[i].id} has safe points`);
+    const badEnemy = scene.enemies.find((e) => pts.some((pt) => Math.hypot(e.x - pt.x, e.y - pt.y) < SAFE_RADIUS));
+    ok(!badEnemy, `stage ${LEVELS[i].id} no enemy within ${SAFE_RADIUS}px of respawn`);
+    for (const pt of pts) {
+      const cx = Math.floor(pt.x / TILE), cy = Math.floor(pt.y / TILE);
+      const grounded = [1, 2, 3].some((d) => scene.map.isSolid(cx, cy + d) || scene.map.isPlatform(cx, cy + d));
+      ok(grounded && !scene.map.isHazard(cx, cy) && !scene.map.isWater(cx, cy),
+        `stage ${LEVELS[i].id} respawn point stands safe`);
+    }
+    const trig = scene.bossTrigger || scene.regionBossTrigger;
+    if (trig) {
+      const d = Math.min(...pts.map((pt) => Math.hypot(trig.x - pt.x, trig.y - pt.y)));
+      ok(d >= 240, `stage ${LEVELS[i].id} boss trigger away from respawn (${Math.round(d)}px)`);
+    }
+  }
+  ok(BOSS_SAFE_DISTANCE >= SAFE_RADIUS, 'boss safe distance defined');
 }
 
 /* =========================================================== summary */

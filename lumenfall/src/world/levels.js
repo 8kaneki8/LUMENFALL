@@ -514,7 +514,7 @@ export const LEVELS = [
       { o: 'motes', x: 35, y: 12, step: 2, count: 2 },
       E(30, 14, '3'),
       E(51, 11, '3'),
-      { o: 'checkpoint', x: 47, y: 12 },
+      { o: 'checkpoint', x: 50, y: 12 },
 
       // --- bell gallery with a wraith and a wind gap
       BOX(56, 8, 18, 2),

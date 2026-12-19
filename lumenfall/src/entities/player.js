@@ -32,6 +32,11 @@ export const PLAYER = {
   MAX_FALL: 540,
   SWIM_GRAVITY: 380,
   SWIM_MAX_FALL: 130,
+  SWIM_UP: 122,          // سرعة الصعود القصوى في الماء
+  SWIM_DOWN: 138,        // سرعة الغوص القصوى
+  SWIM_SINK: 14,         // غرق لطيف بلا إدخال (لا سقوط للقاع)
+  SWIM_ACCEL: 640,       // استجابة عمودية في الماء
+  SWIM_EXIT_VY: -368,    // قفزة خروج من الماء لحافة أعلى من السطح
 
   RUN_SPEED: 132,
   ACCEL: 1500,
@@ -139,6 +144,7 @@ export class Player {
     this.swiftMul = 1;
     this.timeScale = 1;
     this.eclipseActive = false;
+    this._prevSubm = 0;
     this.env = { submerged: 0, inDark: false, lit: false, wind: 0, updraft: 0 };
     this._dashHits = new Set();
     this.pendingAttack = null;   // { x, y, vx, vy, umbra } consumed by PlayScene
@@ -356,6 +362,19 @@ export class Player {
     const subm = map.submersion(this.box);
     this.env.submerged = subm;
     const swimming = subm > 0.35;
+    const wasSwimming = this._prevSubm > 0.35;
+    if (swimming && !wasSwimming && this.vy > 60) {
+      // دخول الماء يمتص سرعة السقوط: لا غوص صاروخي للقاع.
+      this.vy *= 0.32; this.vx *= 0.72;
+      world.particles.emit('splash', this.x, this.y - 6, { count: 14 });
+      world.audio.playSfx('splash', { vol: 0.55, throttle: 120 });
+    }
+    if (!swimming && wasSwimming && this.vy < -40 && input.isDown('JUMP')) {
+      // قفزة خروج: دفعة ثابتة تصل لحافة بلاطتين فوق السطح.
+      this.vy = Math.min(this.vy, PLAYER.SWIM_EXIT_VY);
+      world.particles.emit('splash', this.x, this.y + 8, { count: 10 });
+    }
+    this._prevSubm = subm;
 
     this.env.inDark = world.isInDark ? world.isInDark(this.x, this.y) : false;
     let lit = false;
@@ -393,8 +412,8 @@ export class Player {
 
     /* --------------------------------------------------------- horizontal */
     const ax = input.axisX();
-    const accel = (this.onGround ? PLAYER.ACCEL : PLAYER.AIR_ACCEL * ab.airControlMul);
-    const fric = this.onGround ? PLAYER.FRICTION : PLAYER.AIR_FRICTION;
+    const accel = swimming ? 1050 : (this.onGround ? PLAYER.ACCEL : PLAYER.AIR_ACCEL * ab.airControlMul);
+    const fric = swimming ? 880 : (this.onGround ? PLAYER.FRICTION : PLAYER.AIR_FRICTION);
     if (this.swiftT > 0) this.swiftT = Math.max(0, this.swiftT - dt);
     const speedMul = ab.runSpeedMul * (this.eclipseActive ? ABILITY_MAP.eclipse_form.effect.speedMul : 1) *
       (swimming ? ab.swimSpeedMul : 1) * (this.swiftT > 0 ? (this.swiftMul || 1) : 1);
@@ -434,7 +453,7 @@ export class Player {
     if (canAct) {
       // --- jump (grounded / coyote)
       const jumpQueued = input.justPressed('JUMP') || input.peekBuffer('JUMP', PLAYER.JUMP_BUFFER * 1000);
-      if (jumpQueued && (this.onGround || this.coyote > 0)) {
+      if (jumpQueued && !swimming && (this.onGround || this.coyote > 0)) {
         this.vy = PLAYER.JUMP_VEL;
         this.onGround = false;
         this.coyote = 0;
@@ -444,7 +463,7 @@ export class Player {
         this.stats.jumps++;
         world.particles.emit('dust', this.x, this.y + this.h / 2, { count: 6, speedScale: 0.8 });
         world.audio.playSfx('jump', { vol: 0.7, throttle: 60 });
-      } else if (jumpQueued && !this.onGround && (this.wallDir !== 0 || this.wallCoyote > 0)) {
+      } else if (jumpQueued && !swimming && !this.onGround && (this.wallDir !== 0 || this.wallCoyote > 0)) {
         const wd = this.wallDir || this._wallCoyoteDir || -this.facing;
         this.vy = PLAYER.WALL_JUMP_VY;
         this.vx = -wd * PLAYER.WALL_JUMP_VX;
@@ -457,7 +476,7 @@ export class Player {
         this.stats.jumps++;
         world.particles.emit('dust', this.x + wd * this.w / 2, this.y + 4, { count: 7, speedScale: 0.8 });
         world.audio.playSfx('jump', { vol: 0.65, pitch: 1.12, throttle: 60 });
-      } else if (jumpQueued && !this.onGround && this.jumpsLeft > 0 && ab.extraJumps > 0) {
+      } else if (jumpQueued && !swimming && !this.onGround && this.jumpsLeft > 0 && ab.extraJumps > 0) {
         this.vy = PLAYER.DJUMP_VEL;
         this.jumpsLeft--;
         input.clearBuffer('JUMP');
@@ -469,7 +488,7 @@ export class Player {
       }
 
       // --- variable jump height
-      if (!input.isDown('JUMP') && this.vy < 0 && (this.state === 'jump' || this.state === 'djump')) {
+      if (!swimming && !input.isDown('JUMP') && this.vy < 0 && (this.state === 'jump' || this.state === 'djump')) {
         this.vy += PLAYER.GRAVITY * (1 - PLAYER.JUMP_CUT) * dt * 3.2;
       }
 
@@ -654,7 +673,7 @@ export class Player {
     }
 
     /* ----------------------------------------------------------- gravity */
-    const grav = swimming ? PLAYER.SWIM_GRAVITY : PLAYER.GRAVITY;
+    const grav = swimming ? 0 : PLAYER.GRAVITY;
     const maxFall = swimming ? PLAYER.SWIM_MAX_FALL : (this.state === 'glide' ? PLAYER.GLIDE_FALL : PLAYER.MAX_FALL * ab.maxFallMul);
     if (this.state !== 'dash') {
       // Apex hang: lighter gravity near the top of a jump makes air control
@@ -668,9 +687,22 @@ export class Player {
           world.particles.emit('dust', this.x + this.wallDir * this.w / 2, this.y + 6, { count: 1, speedScale: 0.4 });
         }
       }
-      if (swimming && input.isDown('JUMP')) this.vy -= PLAYER.SWIM_GRAVITY * 1.6 * dt;
-      this.vy -= (updraft + wind) * dt;
-      this.vy = clamp(this.vy, -900, maxFall);
+      if (swimming) {
+        // تحكم سباحة كامل: فوق/قفز/عصا لمس للصعود، تحت للغوص،
+        // وبلا إدخال طفو شبه محايد بدل الغرق للقاع.
+        const ay = input.axisY();
+        const mul = ab.swimSpeedMul;
+        let targetVy = PLAYER.SWIM_SINK;
+        if (ay < -0.12 || input.isDown('JUMP')) targetVy = -PLAYER.SWIM_UP * mul * Math.max(0.55, Math.abs(ay) || 1);
+        else if (ay > 0.12) targetVy = PLAYER.SWIM_DOWN * mul * Math.max(0.55, ay);
+        else if (subm < 0.92) targetVy = 0; // طفو عند السطح
+        this.vy = approach(this.vy, targetVy, PLAYER.SWIM_ACCEL * dt);
+        this.vy -= (updraft + wind) * dt; // التيارات ما تزال تؤثر
+        this.vy = clamp(this.vy, -PLAYER.SWIM_UP * 1.9, PLAYER.SWIM_DOWN * 1.9);
+      } else {
+        this.vy -= (updraft + wind) * dt;
+        this.vy = clamp(this.vy, -900, maxFall);
+      }
     }
 
     /* -------------------------------------------------------- move & collide */
@@ -723,7 +755,7 @@ export class Player {
       const dir = this.x < hz.hitbox.x + hz.hitbox.w / 2 ? -1 : 1;
       this.hurt(1, dir, world);
     }
-    if (world.saws) {
+    if (world.saws && !(world._playerInSafeZone && world._playerInSafeZone())) {
       for (const s of world.saws) {
         const dx = this.x - s.x, dy = this.y - s.y;
         if (dx * dx + dy * dy < (s.r + 8) * (s.r + 8)) {
@@ -780,7 +812,10 @@ export class Player {
       this.setState('idle');
     }
     if (this.state === 'idle') this.animPhase += dt * 0.5;
-    if (!this.onGround && this.state !== 'dash' && this.state !== 'nova' && this.state !== 'glide' && this.state !== 'hurt') {
+    if (swimming && this.state !== 'dash' && this.state !== 'nova' && this.state !== 'hurt' && this.state !== 'attack') {
+      this.setState('swim');
+      this.animPhase += dt * (1.6 + Math.hypot(this.vx, this.vy) / 60);
+    } else if (!this.onGround && this.state !== 'dash' && this.state !== 'nova' && this.state !== 'glide' && this.state !== 'hurt') {
       this.setState(this.vy < 0 ? (this.jumpsLeft < ab.extraJumps ? 'djump' : 'jump') : 'fall');
     }
     if (this.state === 'land' && this.stateTime > 0.16) this.setState('idle');

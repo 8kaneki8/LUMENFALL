@@ -440,6 +440,7 @@ export function drawCindra(ctx, p, t, skin) {
     sx = 1 - 0.13 * Math.sin(k * Math.PI); sy = 1 + 0.15 * Math.sin(k * Math.PI);
     lean = -0.07;
   } else if (st === 'fall') { sx = 0.93; sy = 1.07; lean = 0.09; }
+  else if (st === 'swim') { bob = Math.sin(runPh) * 0.9; lean = clamp(vy / 320, -0.42, 0.42) + clamp(fwdSpeed / 700, 0, 0.18); sx = 1.03; sy = 0.97; }
   else if (st === 'glide') { sx = 1.04; sy = 0.96; lean = 0.22; bob = Math.sin(t * 3.2) * 0.5; }
   else if (st === 'dash') { sx = 1.34; sy = 0.8; lean = 0.3; }
   else if (st === 'attack') {

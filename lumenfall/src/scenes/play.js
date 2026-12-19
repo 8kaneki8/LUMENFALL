@@ -49,6 +49,9 @@ import { computeSynergies, applySynergiesToStats } from '../core/loadouts.js';
 import { getSkin } from '../core/skins.js';
 
 const VW = 640;
+/** منطقة أمان حول البداية وكل نقطة حفظ: لا وحوش ولا كمائن داخلها. */
+export const SAFE_RADIUS = 240;
+export const BOSS_SAFE_DISTANCE = 420;
 const VH = 360;
 
 /** Region stage id (levels/regions) -> bestiary region id (bestiary-data). */
@@ -303,6 +306,8 @@ export class PlayScene {
     this.synergies = computeSynergies(this.save.progress.abilities || []);
     if (this.player.abilityStats) applySynergiesToStats(this.player.abilityStats, this.synergies);
 
+    this.safePoints = [{ x: parsed.spawns.player.x, y: parsed.spawns.player.y },
+      ...parsed.checkpointSpawns.map((c) => ({ x: c.x, y: c.y }))];
     // --- enemies: region stages are populated by bestiary species of the
     // region; authored stages keep their cast with light species variety.
     this.enemies = this._spawnStageEnemies(parsed.enemies, def);
@@ -379,6 +384,7 @@ export class PlayScene {
     const slot = def.regionId ? (def.index - 5) % 4 : -1;
     const out = [];
     (defs || []).forEach((d, i) => {
+      if (this._inSafeZone(d.x, d.y)) return; // لا وحوش عند الريسبون
       let enemy = null;
       const patrol = d.patrol ? {
         ...d.patrol,
@@ -433,6 +439,13 @@ export class PlayScene {
     e._status = null;
     e._seenRecorded = false;
     return e;
+  }
+
+  _inSafeZone(x, y, r = SAFE_RADIUS) {
+    return (this.safePoints || []).some((pt) => Math.hypot(x - pt.x, y - pt.y) < r);
+  }
+  _playerInSafeZone() {
+    return this.player && this._inSafeZone(this.player.x, this.player.y);
   }
 
   /** Summoner region bosses call this; minions are real bestiary species. */
@@ -1067,7 +1080,15 @@ export class PlayScene {
       if (e.dead && e.deadTime > 2.4) { this.enemies.splice(i, 1); continue; }
       this._tickStatus(e, dt);
       if (e.dead) continue;
+      const _ex = e.x, _ey = e.y;
       e.update(dt * timeScale * this._statusSlow(e), this);
+      if (!e.dead && this._playerInSafeZone() && this._inSafeZone(e.x, e.y)) {
+        // الوحش لا يدخل منطقة الأمان واللاعب داخلها: يتراجع ويفقد الاهتمام.
+        e.x = _ex; e.y = _ey; e.aggro = 0;
+        const pt = this.safePoints.reduce((a, b) =>
+          Math.hypot(e.x - a.x, e.y - a.y) < Math.hypot(e.x - b.x, e.y - b.y) ? a : b);
+        e.vx = (e.x < pt.x ? -1 : 1) * 60;
+      }
       // Discovery on aggro, even without landing a hit.
       if (!e.dead && e.aggro >= 0.55) this._recordSeen(e);
     }
@@ -1791,6 +1812,7 @@ export class PlayScene {
         enc.waveT += dt;
         while (enc.waveIdx < (enc.waves || []).length && enc.waveT >= (enc.waves[enc.waveIdx].delaySec || 0)) {
           for (const sp of enc.waves[enc.waveIdx].spawns || []) {
+            if (this._inSafeZone(sp.px.x, sp.px.y)) continue;
             const foe = spawnEnemies([{ kind: sp.kind, x: sp.px.x, y: sp.px.y }], this.difficulty?.enemyHp || 1)[0];
             if (foe) { this._tuneEnemy(foe); if (sp.elite) { foe.hp = Math.round(foe.hp * 1.6); foe.maxHp = foe.hp; } this.enemies.push(foe); enc.alive.push(foe); }
           }
@@ -1873,7 +1895,7 @@ export class PlayScene {
       this._persistNpcEvent();
       return;
     }
-    if (this.eventState.active || this.boss) return;
+    if (this.eventState.active || this.boss || this._playerInSafeZone()) return;
     this._eventCheckT += dt;
     if (this._eventCheckT < EVENT_CHECK_INTERVAL_SEC) return;
     this._eventCheckT = 0;
@@ -1897,7 +1919,9 @@ export class PlayScene {
       let spawned = 0;
       for (let i = 0; i < event.params.enemyCount; i++) {
         const side = i % 2 === 0 ? -1 : 1;
-        const x = clamp(this.player.x + side * (120 + i * 34), 60, this.map.pxW - 60);
+        let x = clamp(this.player.x + side * (260 + i * 34), 60, this.map.pxW - 60);
+        if (this._inSafeZone(x, this.player.y)) x = clamp(x + side * SAFE_RADIUS, 60, this.map.pxW - 60);
+        if (this._inSafeZone(x, this.player.y)) continue;
         const e = spawnSpeciesForRegion(region, x, this.player.y - 6, {
           classId: 'normal', hpScale: this.difficulty?.enemyHp || 1,
           seed: Math.floor(this.eventClock * 1000) + i * 131,
@@ -1960,6 +1984,7 @@ export class PlayScene {
     if (this.bossSpawned || this.bossDefeated) return;
     const trigger = this.def.bossId ? this.bossTrigger : this.regionBossTrigger;
     if (!trigger) return;
+    if (this._playerInSafeZone()) return; // الزعيم لا يهاجم فور الريسبون
     if (this.player.x < trigger.x - 170) return;
     this.bossSpawned = true;
     const K = this.def.bossId ? BOSSES[this.def.bossId] : REGION_BOSSES[this.regionBossId];
